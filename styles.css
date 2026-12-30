@@ -70,7 +70,8 @@
   --accent: #f5eadb;
   --line: rgba(245, 245, 247, 0.15);
   --gutter: clamp(1.25rem, 4vw, 4rem);
-  --mark-safe: clamp(2.2rem, 3vw, 3rem);
+  --trail-safe: clamp(2.8rem, 4.5vw, 4rem);
+  --side-left: calc(var(--gutter) + 1rem);
   --serif: "Apple Garamond", Garamond, "Times New Roman", serif;
   --sans: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
   --sans-display: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
@@ -197,6 +198,7 @@ a {
   align-items: center;
   justify-content: space-between;
   gap: 1.5rem;
+  padding-right: var(--trail-safe);
 }
 
 .brand {
@@ -238,7 +240,7 @@ a {
   font-size: 0.68rem;
   font-weight: 500;
   letter-spacing: 0.25em;
-  opacity: var(--eyebrow-opacity, 1);
+  opacity: calc(var(--eyebrow-opacity, 1) * var(--scroll-fade, 1));
   text-transform: uppercase;
   white-space: nowrap;
   transform: translateX(-50%);
@@ -268,6 +270,11 @@ a {
   text-transform: uppercase;
   transform: translateX(-50%);
   transition: color 0.25s ease;
+  z-index: 5;
+}
+
+html:not(.intro-lock) .intro-cue {
+  pointer-events: none;
 }
 
 .intro-cue:hover {
@@ -367,7 +374,7 @@ a {
 
 html.js .hero__title,
 html.js .hero__aside {
-  opacity: var(--copy-opacity, 0);
+  opacity: calc(var(--copy-opacity, 0) * var(--scroll-fade, 1));
   transform: translate3d(0, var(--copy-shift, 1.8rem), 0);
   will-change: opacity, transform;
 }
@@ -377,7 +384,7 @@ html.js .hero__aside {
 .chapter {
   position: relative;
   z-index: 10;
-  padding: clamp(7rem, 17vh, 13rem) calc(var(--gutter) + var(--mark-safe)) clamp(7rem, 17vh, 13rem) var(--gutter);
+  padding: clamp(7rem, 17vh, 13rem) calc(var(--gutter) + var(--trail-safe)) clamp(7rem, 17vh, 13rem) var(--side-left);
   background: var(--black);
 }
 
@@ -483,7 +490,7 @@ html.js .hero__aside {
 .statement {
   position: relative;
   z-index: 10;
-  padding: clamp(7.5rem, 19vh, 14rem) calc(var(--gutter) + var(--mark-safe)) clamp(7.5rem, 19vh, 14rem) var(--gutter);
+  padding: clamp(7.5rem, 19vh, 14rem) calc(var(--gutter) + var(--trail-safe)) clamp(7.5rem, 19vh, 14rem) var(--side-left);
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   background: var(--black);
@@ -522,16 +529,20 @@ html.js .hero__aside {
 .site-footer {
   position: relative;
   z-index: 10;
-  padding: clamp(3.8rem, 8vw, 5.8rem) calc(var(--gutter) + var(--mark-safe)) clamp(2rem, 4vw, 3rem) var(--gutter);
+  display: flex;
+  flex-direction: column;
+  min-height: clamp(34rem, 68vh, 46rem);
+  padding: clamp(2.2rem, 4vw, 3.2rem) calc(var(--gutter) + var(--trail-safe)) clamp(1.2rem, 3vw, 2rem) var(--side-left);
   border-top: 1px solid var(--line);
   background: var(--black);
 }
 
 .site-footer__inner {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: end;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
   gap: 1.5rem;
+  width: 100%;
   max-width: 1320px;
   margin: 0 auto;
 }
@@ -540,25 +551,35 @@ html.js .hero__aside {
   padding-bottom: 0.2rem;
 }
 
-.site-footer__tagline {
-  margin: 0;
-  color: var(--white);
-  font-family: var(--serif);
-  font-size: clamp(2.2rem, 4vw, 4rem);
-  letter-spacing: -0.025em;
-  line-height: 1;
-  text-align: center;
-}
-
 .site-footer__meta {
   margin: 0;
-  padding-bottom: 0.25rem;
+  padding-top: 0.1rem;
   color: var(--dim);
   font-family: var(--sans);
   font-size: 0.74rem;
   font-weight: 400;
   letter-spacing: 0.04em;
 }
+
+.site-footer__wordmark {
+  position: absolute;
+  bottom: 0.04em;
+  left: 50%;
+  display: none;
+  color: var(--accent);
+  font-family: var(--sans);
+  font-size: min(50vh, 40vw);
+  font-weight: 600;
+  letter-spacing: -0.08em;
+  line-height: 0.72;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+html.stage-off .site-footer__wordmark {
+  display: block;
+}
+
 
 /* Scroll reveal */
 
@@ -615,7 +636,13 @@ html.js .reveal.is-visible {
   .hero__aside {
     flex: none;
     width: 100%;
+    padding-right: var(--trail-safe);
     padding-bottom: 0;
+  }
+
+  .site-footer {
+    min-height: clamp(22rem, 50vh, 30rem);
+    padding-top: 2rem;
   }
 
   .hero__lede {
@@ -663,16 +690,6 @@ html.js .reveal.is-visible {
     line-height: 1.02;
   }
 
-  .site-footer__inner {
-    grid-template-columns: 1fr;
-    align-items: start;
-    gap: 1.5rem;
-  }
-
-  .site-footer__tagline {
-    font-size: clamp(2.6rem, 12vw, 4rem);
-    text-align: left;
-  }
 }
 
 @media (max-width: 420px) {
@@ -701,6 +718,10 @@ html.js .reveal.is-visible {
 
   .hero__eyebrow {
     top: 4.7rem;
+  }
+
+  .site-footer {
+    min-height: clamp(24rem, 72vh, 34rem);
   }
 }
 
