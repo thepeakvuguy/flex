@@ -1,16 +1,8 @@
 @font-face {
-  font-family: "Apple Garamond";
-  src: url("fonts/apple-garamond-regular.woff2") format("woff2");
+  font-family: "DM Sans";
+  src: url("fonts/dm-sans-medium.woff2") format("woff2");
   font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Apple Garamond";
-  src: url("fonts/apple-garamond-italic.woff2") format("woff2");
-  font-style: italic;
-  font-weight: 400;
+  font-weight: 500;
   font-display: swap;
 }
 
@@ -72,7 +64,7 @@
   --gutter: clamp(1.25rem, 4vw, 4rem);
   --trail-safe: clamp(2.8rem, 4.5vw, 4rem);
   --side-left: calc(var(--gutter) + 1rem);
-  --serif: "Apple Garamond", Garamond, "Times New Roman", serif;
+  --display: "DM Sans", "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
   --sans: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
   --sans-display: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
@@ -335,20 +327,19 @@ html:not(.intro-lock) .intro-cue {
   flex: none;
   margin: 0;
   color: var(--white);
-  font-family: var(--serif);
-  font-size: clamp(4.6rem, 15.2vw, 14.2rem);
-  font-weight: 400;
+  font-family: var(--display);
+  font-size: clamp(2.7rem, 8.6vw, 7.9rem);
+  font-weight: 500;
   font-kerning: normal;
   font-feature-settings: "kern" 1, "liga" 1;
-  letter-spacing: -0.04em;
-  line-height: 0.8;
+  letter-spacing: -0.045em;
+  line-height: 0.94;
   padding-bottom: 0.06em;
   white-space: nowrap;
 }
 
 .hero__title em {
-  padding-right: 0.035em;
-  font-style: italic;
+  font-style: normal;
   letter-spacing: -0.045em;
 }
 
@@ -416,17 +407,17 @@ html.js .hero__aside {
   max-width: 12ch;
   margin: 0;
   color: var(--white);
-  font-family: var(--serif);
-  font-size: clamp(4rem, 10vw, 10rem);
-  font-weight: 400;
+  font-family: var(--display);
+  font-size: clamp(2.6rem, 6.2vw, 6.4rem);
+  font-weight: 500;
   font-kerning: normal;
-  letter-spacing: -0.035em;
-  line-height: 0.9;
+  letter-spacing: -0.045em;
+  line-height: 1;
 }
 
 .chapter__title em {
-  font-style: italic;
-  letter-spacing: -0.04em;
+  font-style: normal;
+  letter-spacing: -0.045em;
 }
 
 .chapter__copy {
@@ -509,18 +500,18 @@ html.js .hero__aside {
 .statement__quote {
   margin: 0;
   color: var(--white);
-  font-family: var(--serif);
-  font-size: clamp(3.2rem, 8vw, 8rem);
-  font-weight: 400;
+  font-family: var(--display);
+  font-size: clamp(2rem, 5.2vw, 5.2rem);
+  font-weight: 500;
   font-kerning: normal;
-  letter-spacing: -0.032em;
-  line-height: 0.98;
+  letter-spacing: -0.04em;
+  line-height: 1.06;
   text-align: center;
   text-wrap: balance;
 }
 
 .statement__quote em {
-  font-style: italic;
+  font-style: normal;
   letter-spacing: -0.04em;
 }
 
@@ -531,8 +522,7 @@ html.js .hero__aside {
   z-index: 10;
   display: flex;
   flex-direction: column;
-  min-height: clamp(34rem, 68vh, 46rem);
-  padding: clamp(2.2rem, 4vw, 3.2rem) calc(var(--gutter) + var(--trail-safe)) clamp(1.2rem, 3vw, 2rem) var(--side-left);
+  padding: clamp(1.9rem, 3.6vw, 2.8rem) var(--gutter) clamp(2.6rem, 4.2vw, 3.8rem);
   border-top: 1px solid var(--line);
   background: var(--black);
 }
@@ -562,22 +552,33 @@ html.js .hero__aside {
 }
 
 .site-footer__wordmark {
-  position: absolute;
-  bottom: 0.04em;
-  left: 50%;
-  display: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: min(100%, 40rem);
+  aspect-ratio: 3.1 / 1;
+  margin: clamp(1.4rem, 3.4vw, 2.6rem) auto 0;
   color: var(--accent);
   font-family: var(--sans);
-  font-size: min(50vh, 40vw);
+  font-size: clamp(3.4rem, 8.6vw, 7.6rem);
   font-weight: 600;
-  letter-spacing: -0.08em;
-  line-height: 0.72;
+  letter-spacing: -0.075em;
+  line-height: 1;
   white-space: nowrap;
   pointer-events: none;
 }
 
+html.js .site-footer__wordmark {
+  visibility: hidden;
+}
+
 html.stage-off .site-footer__wordmark {
-  display: block;
+  visibility: visible;
+}
+
+html:not(.js) .site-footer__wordmark {
+  visibility: visible;
 }
 
 
@@ -621,6 +622,10 @@ html.js .reveal.is-visible {
 }
 
 @media (max-width: 760px) {
+  :root {
+    --side-left: calc(var(--gutter) + 2rem);
+  }
+
   .hero__foot {
     flex-direction: column;
     align-items: flex-start;
@@ -628,9 +633,9 @@ html.js .reveal.is-visible {
   }
 
   .hero__title {
-    font-size: clamp(2.6rem, 20vw, 8rem);
-    letter-spacing: -0.038em;
-    line-height: 0.8;
+    font-size: clamp(2.35rem, 11.2vw, 5rem);
+    letter-spacing: -0.04em;
+    line-height: 0.96;
   }
 
   .hero__aside {
@@ -641,8 +646,18 @@ html.js .reveal.is-visible {
   }
 
   .site-footer {
-    min-height: clamp(22rem, 50vh, 30rem);
-    padding-top: 2rem;
+    padding-top: 1.6rem;
+    padding-bottom: 4.4rem;
+  }
+
+  .site-footer__meta {
+    position: absolute;
+    left: var(--gutter);
+    bottom: 1.3rem;
+  }
+
+  .site-footer__wordmark {
+    margin-top: 2.4rem;
   }
 
   .hero__lede {
@@ -686,8 +701,8 @@ html.js .reveal.is-visible {
   }
 
   .statement__quote {
-    font-size: clamp(2.75rem, 11.8vw, 5rem);
-    line-height: 1.02;
+    font-size: clamp(1.35rem, 6.2vw, 3rem);
+    line-height: 1.1;
   }
 
 }
@@ -703,7 +718,7 @@ html.js .reveal.is-visible {
   }
 
   .chapter__title {
-    font-size: clamp(3.4rem, 15.5vw, 5rem);
+    font-size: clamp(2.2rem, 10.5vw, 3.4rem);
   }
 
   .chapter__copy .chapter__lead {
@@ -713,15 +728,11 @@ html.js .reveal.is-visible {
 
 @media (max-height: 660px) and (min-width: 761px) {
   .hero__title {
-    font-size: clamp(4.2rem, 12vw, 10rem);
+    font-size: clamp(2.5rem, 7.4vw, 6.6rem);
   }
 
   .hero__eyebrow {
     top: 4.7rem;
-  }
-
-  .site-footer {
-    min-height: clamp(24rem, 72vh, 34rem);
   }
 }
 
@@ -731,7 +742,7 @@ html.js .reveal.is-visible {
   }
 
   .hero__title {
-    font-size: clamp(2.6rem, 16vw, 6rem);
+    font-size: clamp(2.2rem, 10vw, 4.2rem);
   }
 
   .hero__aside {

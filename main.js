@@ -112,6 +112,8 @@
   ];
 
   const POST_SAMPLES = 60;
+  const POST_ROWS = 96;
+  const POST_FRAMES = 160;
   const ROUTE_RES = 960;
   const WORD_ASPECT = 3.1;
   const TRAVEL_RGB = [84, 76, 64];
@@ -124,15 +126,16 @@
     x: [0.69, 0.23]
   };
 
-  // The hero icon splits into six soft snakes. Each one has its own eased route
-  // down the page and settles into one smooth stroke of the lowercase wordmark.
+  // The hero icon splits into six soft snakes: two keep the left lane, two keep
+  // the middle lane, two keep the right lane. Each has one short route and
+  // settles into its own stroke of the lowercase wordmark.
   const POST_SNAKES = [
-    { kind: 'fStem', cell: 'f', pathIndex: 0, from: 0, to: 0.22, delay: 0.0, side: 'right', slot: 0.1, coilFreq: 4.3, coilPhase: 0.05, yFreq: 1.1, yPhase: 0.05, yAmp: 0.13 },
-    { kind: 'l', cell: 'l', pathIndex: 0, from: 0.22, to: 0.4, delay: 0.014, side: 'right', slot: 0.3, coilFreq: 4.7, coilPhase: 0.42, yFreq: 1.02, yPhase: 0.42, yAmp: 0.16 },
-    { kind: 'fBar', cell: 'f', pathIndex: 0, from: 1, to: 0.4, delay: 0.028, side: 'left', slot: 0, coilFreq: 4.9, coilPhase: 0.6, yFreq: 1.22, yPhase: 0.9, yAmp: 0.14 },
-    { kind: 'e', cell: 'e', pathIndex: 1, from: 0, to: 1, delay: 0.042, side: 'right', slot: 0.5, coilFreq: 4.1, coilPhase: 0.24, yFreq: 1.14, yPhase: 0.25, yAmp: 0.15 },
-    { kind: 'x1', cell: 'x', pathIndex: 2, from: 0, to: 0.5, delay: 0.056, side: 'right', slot: 0.7, coilFreq: 5.1, coilPhase: 0.78, yFreq: 1.28, yPhase: 0.72, yAmp: 0.12 },
-    { kind: 'x2', cell: 'x', pathIndex: 2, from: 0.5, to: 1, delay: 0.07, side: 'right', slot: 0.9, coilFreq: 4.5, coilPhase: 0.95, yFreq: 1.36, yPhase: 0.58, yAmp: 0.11 }
+    { kind: 'fBar', pathIndex: 2, from: 0.5, to: 1, delay: 0.0, lane: 'leftA', coilFreq: 2.7, coilPhase: 0.06, yFreq: 1.08, yPhase: 0.1, yAmp: 0.032 },
+    { kind: 'l', pathIndex: 1, from: 0, to: 1, delay: 0.014, lane: 'leftB', coilFreq: 2.7, coilPhase: 0.22, yFreq: 1.02, yPhase: 0.4, yAmp: 0.03 },
+    { kind: 'e', pathIndex: 0, from: 0.22, to: 0.4, delay: 0.028, lane: 'midL', coilFreq: 3.2, coilPhase: 0.32, yFreq: 1.22, yPhase: 0.85, yAmp: 0.031 },
+    { kind: 'fStem', pathIndex: 0, from: 1, to: 0.4, delay: 0.042, lane: 'midR', coilFreq: 3.2, coilPhase: 0.16, yFreq: 1.14, yPhase: 0.3, yAmp: 0.029 },
+    { kind: 'x1', pathIndex: 2, from: 0, to: 0.5, delay: 0.056, lane: 'rightA', coilFreq: 2.9, coilPhase: 0.5, yFreq: 1.18, yPhase: 0.65, yAmp: 0.03 },
+    { kind: 'x2', pathIndex: 0, from: 0, to: 0.22, delay: 0.07, lane: 'rightB', coilFreq: 3.1, coilPhase: 0.74, yFreq: 1.1, yPhase: 0.52, yAmp: 0.032 }
   ];
 
   // Every stroke is a chain of cubic Beziers with matched tangents. Lowercase
@@ -404,38 +407,41 @@
     return minR;
   }
 
-  function bestJoinHandles(E, t1x, t1y, S, t2x, t2y, w) {
+  function bestJoinHandles(E, t1x, t1y, S, t2x, t2y, w, edgeMin, docHeight) {
     const L = Math.max(1, Math.hypot(S.x - E.x, S.y - E.y));
-    const chX = (S.x - E.x) / L, chY = (S.y - E.y) / L;
-    const minY = Math.min(E.y, S.y) - Math.max(46, L * 0.4);
-    const maxY = Math.max(E.y, S.y) + Math.max(28, L * 0.16);
-    let best = { r: -1, h1: L * 0.5, h2: L * 0.28 };
-    for (let f1 = 0.15; f1 <= 3.0; f1 += 0.08) {
-      for (let f2 = 0.15; f2 <= 3.0; f2 += 0.08) {
+    const lat = Math.max(18, Math.min(64, L * 0.12));
+    const minX = Math.max(edgeMin - 1, Math.min(E.x, S.x) - lat);
+    const maxX = Math.min(w - edgeMin + 1, Math.max(E.x, S.x) + lat);
+    const minY = Math.min(E.y, S.y) - Math.max(40, L * 0.18);
+    const maxY = Math.min(docHeight - 8, Math.max(E.y, S.y) + Math.max(24, L * 0.12));
+    let best = null;
+    for (let f1 = 0.06; f1 <= 1.2; f1 += 0.06) {
+      for (let f2 = 0.06; f2 <= 1.2; f2 += 0.06) {
         const c1 = { x: E.x + t1x * f1 * L, y: E.y + t1y * f1 * L };
         const c2 = { x: S.x - t2x * f2 * L, y: S.y - t2y * f2 * L };
         let inside = true;
-        for (let i = 1; i < 18 && inside; i += 1) {
-          const t = i / 18, u = 1 - t;
+        for (let i = 1; i < 20 && inside; i += 1) {
+          const t = i / 20, u = 1 - t;
           const x = u * u * u * E.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * S.x;
           const y = u * u * u * E.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * S.y;
-          const along = (x - E.x) * chX + (y - E.y) * chY;
-          const lateral = (x - E.x) * -chY + (y - E.y) * chX;
-          if (x < -14 || x > w + 14 || y < minY || y > maxY || along < -0.95 * L || along > 1.6 * L || Math.abs(lateral) > 0.9 * L) inside = false;
+          if (x < minX || x > maxX || y < minY || y > maxY) inside = false;
         }
         if (!inside) continue;
-        const r = joinRadius(E, c1, c2, S);
-        if (r > best.r) best = { r, h1: f1 * L, h2: f2 * L };
+        const r = Math.min(joinRadius(E, c1, c2, S), joinRadius(S, c2, c1, E));
+        const score = r - 0.032 * (f1 + f2) * L;
+        if (!best || score > best.score) best = { score, r, h1: f1 * L, h2: f2 * L };
       }
     }
+    if (!best) best = { score: 0, r: 0, h1: L * 0.4, h2: L * 0.4 };
     return best;
   }
 
-  function approachHitsObstacle(S, c1, c2, P, obstacles) {
-    for (let i = 1; i < 22; i++) {
-      const t = i / 22, u = 1 - t;
+  function approachHitsObstacle(S, c1, c2, P, obstacles, edgeMin, maxX, docHeight, strokeHalf) {
+    for (let i = 1; i < 26; i++) {
+      const t = i / 26, u = 1 - t;
       const x = u * u * u * S.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * P.x;
       const y = u * u * u * S.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * P.y;
+      if (x < edgeMin || x > maxX || y > docHeight - strokeHalf - 1) return true;
       for (let oi = 0; oi < obstacles.length; oi++) {
         const o = obstacles[oi];
         if (x > o.l && x < o.r && y > o.t && y < o.b) return true;
@@ -444,36 +450,23 @@
     return false;
   }
 
-  function bestApproachHandles(S, t1x, t1y, P, t2x, t2y, obstacles, w, docHeight) {
+  function bestApproachHandles(S, t1x, t1y, P, t2x, t2y, obstacles, docHeight, edgeMin, maxX, strokeHalf) {
     const L = Math.max(1, Math.hypot(P.x - S.x, P.y - S.y));
-    const chX = (P.x - S.x) / L, chY = (P.y - S.y) / L;
-    const minX = Math.min(S.x, P.x) - w * 0.55;
-    const maxX = Math.max(S.x, P.x) + w * 0.55;
     const minY = Math.min(S.y, P.y) - L * 0.25;
-    const maxY = Math.min(docHeight - 6, Math.max(S.y, P.y) + L * 0.3);
     let best = null;
-    for (let f1 = 0.08; f1 <= 1.8; f1 += 0.06) {
-      for (let f2 = 0.08; f2 <= 1.8; f2 += 0.06) {
+    for (let f1 = 0.05; f1 <= 2.2; f1 += 0.06) {
+      for (let f2 = 0.05; f2 <= 1.8; f2 += 0.06) {
         const c1 = { x: S.x + t1x * f1 * L, y: S.y + t1y * f1 * L };
         const c2 = { x: P.x - t2x * f2 * L, y: P.y - t2y * f2 * L };
-        let inside = true;
-        for (let i = 1; i < 16 && inside; i++) {
-          const t = i / 16, u = 1 - t;
-          const x = u * u * u * S.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * P.x;
-          const y = u * u * u * S.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * P.y;
-          const along = (x - S.x) * chX + (y - S.y) * chY;
-          const lateral = (x - S.x) * -chY + (y - S.y) * chX;
-          if (x < minX || x > maxX || y < minY || y > maxY || along < -0.1 * L || along > 1.15 * L || Math.abs(lateral) > 0.62 * L) inside = false;
-        }
-        if (!inside) continue;
-        if (approachHitsObstacle(S, c1, c2, P, obstacles)) continue;
+        if (c1.x < edgeMin - 30 || c1.x > maxX + 30 || c2.x < edgeMin - 30 || c2.x > maxX + 30) continue;
+        if (c1.y > docHeight + 40 || c2.y > docHeight + 40 || c1.y < minY || c2.y < minY) continue;
+        if (approachHitsObstacle(S, c1, c2, P, obstacles, edgeMin, maxX, docHeight, strokeHalf)) continue;
         const r = Math.min(joinRadius(S, c1, c2, P), joinRadius(P, c2, c1, S));
-        if (!best || r > best.r) best = { r, h1: f1 * L, h2: f2 * L };
+        const score = r - 0.012 * (f1 + f2) * L;
+        if (!best || score > best.score) best = { score, r, h1: f1 * L, h2: f2 * L };
       }
     }
-    if (!best) {
-      best = { r: 0, h1: clamp(L * 0.34, 30, 200), h2: clamp(L * 0.34, 30, 200) };
-    }
+    if (!best) best = { score: 0, r: 0, h1: clamp(L * 0.35, 24, 180), h2: clamp(L * 0.2, 20, 120) };
     return best;
   }
 
@@ -489,25 +482,54 @@
     const textLeft = firstChapterStyle ? parseFloat(firstChapterStyle.paddingLeft) || w * 0.05 : w * 0.05;
     const padRight = firstChapterStyle ? parseFloat(firstChapterStyle.paddingRight) || w * 0.08 : w * 0.08;
     const textRight = w - padRight;
-    const travelStroke = compact ? clamp(w * 0.0185, 5.5, 8) : clamp(w * 0.0078, 8, 11.5);
+    const travelStroke = compact ? clamp(w * 0.016, 5.2, 6.2) : clamp(w * 0.0066, 7.5, 10);
     view.travelStroke = travelStroke;
     const sideClear = travelStroke * 0.5 + 6;
-    const vertClear = sideClear + 18;
-    const leftSpan = Math.max(6, textLeft - sideClear);
-    const rightEdge = Math.min(w - 6, textRight + sideClear);
-    const rightSpan = Math.max(6, w - rightEdge);
-    const leftLaneCx = leftSpan * 0.5;
-    const rightLaneCx = (rightEdge + w) * 0.5;
-    view.leftLaneCx = leftLaneCx;
-    view.rightLaneCx = rightLaneCx;
+    const vertClear = sideClear + (compact ? 15 : 18);
+    const edgeMin = travelStroke * 0.5 + 3;
+    const maxX = w - edgeMin;
+    const leftEdge = Math.max(edgeMin, textLeft - sideClear);
+    const rightEdge = Math.max(edgeMin, Math.min(maxX, textRight + sideClear));
+    const leftSpan = Math.max(6, leftEdge - edgeMin);
+    const rightSpan = Math.max(6, maxX - rightEdge);
+    const laneSlots = {
+      leftA: edgeMin + leftSpan * (compact ? 0.10 : 0.24),
+      leftB: edgeMin + leftSpan * (compact ? 0.42 : 0.56),
+      rightA: rightEdge + rightSpan * 0.45,
+      rightB: rightEdge + rightSpan * (compact ? 0.78 : 0.78),
+      midRFallback: rightEdge + rightSpan * 0.12
+    };
+    view.leftLaneCx = edgeMin + leftSpan * 0.5;
+    view.rightLaneCx = rightEdge + rightSpan * 0.5;
 
     const obstacles = [];
     const obstacleSelector = '.site-header, .chapter__index, .chapter__title, .chapter__copy > p, .statement__quote, .site-footer .brand--footer, .site-footer__meta';
+    function revealShift(el) {
+      let shift = 0;
+      let node = el;
+      while (node && node !== document.documentElement) {
+        if (node.classList && node.classList.contains('reveal') && !node.classList.contains('is-visible')) {
+          const tr = window.getComputedStyle(node).transform;
+          if (tr && tr !== 'none') {
+            const m3 = tr.match(/matrix3d\(([^)]+)\)/);
+            const m2 = tr.match(/matrix\(([^)]+)\)/);
+            const parts = m3 ? m3[1].split(',') : m2 ? m2[1].split(',') : null;
+            if (parts) {
+              const f = parseFloat(m3 ? parts[13] : parts[5]);
+              if (Number.isFinite(f)) shift += f;
+            }
+          }
+        }
+        node = node.parentElement;
+      }
+      return shift;
+    }
     document.querySelectorAll(obstacleSelector).forEach((el) => {
       const cs = window.getComputedStyle(el);
       if (cs.display === 'none' || cs.visibility === 'hidden') return;
+      const isInk = el.classList.contains('chapter__index') || el.classList.contains('chapter__title') || el.classList.contains('statement__quote');
       let frags = [];
-      if (el.classList.contains('chapter__index')) {
+      if (isInk) {
         try {
           const range = document.createRange();
           range.selectNodeContents(el);
@@ -518,30 +540,113 @@
         const r = el.getBoundingClientRect();
         if (r.width >= 2 && r.height >= 2) frags.push(r);
       }
+      const shift = revealShift(el);
+      const isFooterRow = el.matches('.site-footer .brand--footer, .site-footer__meta');
+      const padX = isFooterRow ? travelStroke * 0.5 + 5 : sideClear;
+      const padY = isFooterRow ? travelStroke * 0.5 + 4 : vertClear;
       frags.forEach((r) => {
         obstacles.push({
-          l: r.left - sideClear,
-          r: r.right + sideClear,
-          t: r.top + sy - vertClear,
-          b: r.bottom + sy + vertClear
+          l: r.left - padX,
+          r: r.right + padX,
+          t: r.top + sy - shift - padY,
+          b: r.bottom + sy - shift + padY
         });
       });
     });
 
-    // Footer wordmark geometry: about half of the word sits past the right edge.
-    const wordH = Math.min(h * (compact ? 0.36 : 0.52), w / WORD_ASPECT);
-    const wordW = wordH * WORD_ASPECT;
-    const word = { x: w - wordW * 0.5, y: maxScroll + h - (compact ? 26 : Math.max(30, h * 0.045)) - wordH, w: wordW, h: wordH };
+    // Footer wordmark: measured from the DOM placeholder so the full word fits
+    // inside the viewport. Shift by 4.9% so the ink itself is centered in the box.
+    const wordEl = document.querySelector('.site-footer__wordmark');
+    let word = null;
+    if (wordEl) {
+      const wr = wordEl.getBoundingClientRect();
+      if (wr.width > 4 && wr.height > 4) {
+        word = { x: wr.left + sy + wr.width * 0.049, y: wr.top + sy, w: wr.width, h: wr.height };
+      }
+    }
+    if (!word) {
+      const wordW = Math.min(w - 2 * Math.max(20, w * 0.05), compact ? w * 0.88 : 640);
+      const wordH = wordW / WORD_ASPECT;
+      word = { x: (w - wordW) * 0.5 + wordW * 0.049, y: docHeight - 28 - wordH, w: wordW, h: wordH };
+    }
     view.word = word;
-    const wordStroke = Math.max(7, wordH * 0.068);
+    const wordStroke = Math.max(compact ? 5.4 : 8.5, word.h * 0.068);
     view.wordStroke = wordStroke;
+
+    const cellOf = { fStem: 'f', fBar: 'f', l: 'l', e: 'e', x1: 'x', x2: 'x' };
+    const midOff = compact ? 10 : 18;
+    const minMidW = 2.2 * travelStroke + 60;
+    const cx = w * 0.5;
+    const openL = compact ? w * 0.30 : cx - midOff;
+    const openR = compact ? w * 0.70 : cx + midOff;
+
+    function freeIntervalsAt(y) {
+      const spans = [];
+      for (let i = 0; i < obstacles.length; i += 1) {
+        const o = obstacles[i];
+        if (y > o.t && y < o.b && o.r > edgeMin && o.l < maxX) {
+          spans.push([Math.max(edgeMin, o.l), Math.min(maxX, o.r)]);
+        }
+      }
+      spans.sort((a, b) => a[0] - b[0]);
+      const merged = [];
+      for (const s of spans) {
+        if (s[1] <= s[0]) continue;
+        const last = merged[merged.length - 1];
+        if (last && s[0] <= last[1] + 0.01) { if (s[1] > last[1]) last[1] = s[1]; }
+        else merged.push(s);
+      }
+      const free = [];
+      let cur = edgeMin;
+      for (const s of merged) {
+        if (s[0] > cur + 0.5) free.push([cur, s[0]]);
+        cur = Math.max(cur, s[1]);
+      }
+      if (cur < maxX - 0.5) free.push([cur, maxX]);
+      return free;
+    }
+
+    function classifyRow(y) {
+      const ints = freeIntervalsAt(y);
+      let centerInt = null;
+      for (const iv of ints) {
+        if (cx >= iv[0] - 0.01 && cx <= iv[1] + 0.01) { centerInt = iv; break; }
+      }
+      let type = 'blocked', gap = null;
+      if (centerInt) {
+        const wd = centerInt[1] - centerInt[0];
+        const fitPad = compact ? 20 : 14;
+        const laneFit = openL >= centerInt[0] + fitPad && openR <= centerInt[1] - fitPad;
+        if (wd >= w * 0.5 && laneFit) type = 'open';
+        else if (wd >= minMidW && laneFit) { type = 'gap'; gap = centerInt; }
+      } else {
+        let best = null;
+        for (const iv of ints) {
+          const wd = iv[1] - iv[0];
+          const mid = (iv[0] + iv[1]) * 0.5;
+          if (iv[0] > edgeMin + 1 && iv[1] < maxX - 1 && wd >= minMidW && wd <= w * 0.46 && mid > w * 0.2 && mid < w * 0.8) {
+            const dist = Math.abs(mid - cx);
+            if (!best || dist < best.dist) best = { iv, dist };
+          }
+        }
+        if (best) { type = 'gap'; gap = best.iv; }
+      }
+      let leftR = null, rightL = null;
+      if (type === 'blocked') {
+        for (const iv of ints) {
+          if (iv[1] <= cx + 0.01) leftR = iv[1];
+          else if (iv[0] >= cx - 0.01) { rightL = iv[0]; break; }
+        }
+      }
+      return { type, gap, leftR, rightL, centerInt, ints };
+    }
 
     const big = { x: view.bigCx, y: view.bigCy, s: view.bigSize / ICON_VIEW };
     const iconNodes = 20;
     const targetCount = 36;
 
     postSnakes.forEach((snake) => {
-      const cell = WORD_CELLS[snake.cell];
+      const cell = WORD_CELLS[cellOf[snake.kind]];
       const pathEl = pathEls[snake.pathIndex];
       const pathLen = iconLengths[snake.pathIndex];
       const iconFrom = snake.from * pathLen;
@@ -556,68 +661,217 @@
       const target = sampleWordShape(snake.kind, targetCount, cellX, cellW, word);
       const firstLocalY = WORD_BEZIERS[snake.kind][0][0][1];
       const startFinalY = word.y + firstLocalY * word.h;
-      const desiredStartY = h * (compact ? 0.88 : 0.86);
-      const qLS = clamp((startFinalY - desiredStartY) / maxScroll, 0.83, 0.95);
+      const qLS = clamp((startFinalY - h * 0.86) / maxScroll, 0.83, 0.95);
       const qIE = clamp(0.045 + snake.delay * 0.3, 0.045, 0.075);
       const targetQhStart = qIE + (1 - qIE) * qLS;
       let startVx = target[1].x - target[0].x, startVy = target[1].y - target[0].y;
       const startVl = Math.max(1e-4, Math.hypot(startVx, startVy));
       startVx /= startVl; startVy /= startVl;
-
       const bandY = (q) => q * maxScroll + h * (0.61 + snake.yAmp * Math.sin(TAU * (snake.yFreq * q + snake.yPhase)));
-
-      // 1. Travel lane: one fixed, text-free corridor slot per snake with its own wave.
-      const minGap = h * (compact ? 0.24 : 0.28);
-      let qStart = 0.012 + snake.delay * 0.3;
-      for (let iter = 0; iter < 40; iter++) {
-        if (bandY(qStart) - E.y >= minGap || qStart > 0.24) break;
-        qStart += 0.005;
+      const minGap = h * (compact ? 0.21 : 0.26);
+      let qStart = 0.012 + snake.delay * 0.22;
+      for (let iter = 0; iter < 60; iter++) {
+        if (bandY(qStart) - E.y >= minGap || qStart > 0.26) break;
+        qStart += 0.004;
       }
-      const qApp = Math.max(qStart + 0.2, qLS - 0.03);
-      const edgeMin = travelStroke * 0.5 + 3;
-      let xSlot, waveAmp;
-      if (snake.side === 'left') {
-        xSlot = leftLaneCx;
-        waveAmp = Math.min(leftSpan * 0.34, compact ? 7 : 21, xSlot - edgeMin, w - edgeMin - xSlot);
+      const qApp = Math.max(qStart + 0.25, qLS - (compact ? 0.042 : 0.036));
+
+      // 1. Plan the travel lane in 96 precomputed rows from the measured gaps.
+      const rows = [];
+      for (let i = 0; i <= POST_ROWS; i += 1) {
+        const q = lerp(qStart, qApp, i / POST_ROWS);
+        rows.push({ q, y: bandY(q), info: classifyRow(bandY(q)) });
+      }
+      const slot = snake.lane;
+      const guide = new Float32Array(rows.length);
+      const ampRow = new Float32Array(rows.length);
+      const isMid = slot === 'midL' || slot === 'midR';
+      let baseAmp;
+      if (isMid) {
+        const isLeftMid = slot === 'midL';
+        baseAmp = compact ? (isLeftMid ? 3.4 : 3.8) : 9.5;
+        const runs = [];
+        let ri = 0;
+        while (ri < rows.length) {
+          if (rows[ri].info.type !== 'blocked') { ri += 1; continue; }
+          let rj = ri;
+          while (rj + 1 < rows.length && rows[rj + 1].info.type === 'blocked') rj += 1;
+          const last = runs[runs.length - 1];
+          if (last && rows[ri].y - rows[last[1]].y <= (compact ? 78 : 72) && ri - last[1] <= 6) last[1] = rj;
+          else runs.push([ri, rj]);
+          ri = rj + 1;
+        }
+        const runOf = new Int16Array(rows.length).fill(-1);
+        runs.forEach((run, id) => {
+          for (let k = run[0]; k <= run[1]; k += 1) runOf[k] = id;
+          let minLeftR = maxX, maxRightL = edgeMin;
+          for (let k = run[0]; k <= run[1]; k += 1) {
+            const inf = rows[k].info;
+            if (inf.type === 'blocked') {
+              if (inf.leftR !== null) minLeftR = Math.min(minLeftR, inf.leftR);
+              if (inf.rightL !== null) maxRightL = Math.max(maxRightL, inf.rightL);
+            }
+          }
+          run.minLeftR = minLeftR;
+          run.maxRightL = maxRightL;
+          run.fallbackL = minLeftR < maxX - 1
+            ? clamp(laneSlots.leftB + (compact ? 0.5 : 0.85) * (minLeftR - laneSlots.leftB), edgeMin, maxX)
+            : laneSlots.leftB;
+          run.fallbackR = maxRightL > edgeMin + 1
+            ? clamp(laneSlots.rightA - 0.85 * (laneSlots.rightA - maxRightL), edgeMin, maxX)
+            : laneSlots.rightA;
+        });
+        const targets = new Float32Array(rows.length);
+        const low = new Float32Array(rows.length);
+        const high = new Float32Array(rows.length);
+        const pinned = new Uint8Array(rows.length);
+        for (let i = 0; i < rows.length; i += 1) {
+          const inf = rows[i].info;
+          const runId = runOf[i];
+          if (runId >= 0) {
+            const run = runs[runId];
+            const x = isLeftMid ? run.fallbackL : run.fallbackR;
+            targets[i] = low[i] = high[i] = x;
+            pinned[i] = 1;
+            if (isLeftMid) {
+              const roomEdge = run.minLeftR - x - 3;
+              const roomNeighbor = x - laneSlots.leftB - travelStroke * 1.05 - (compact ? 2.8 : 6.5);
+              ampRow[i] = clamp(Math.min(roomEdge, roomNeighbor) * 0.8, 0, baseAmp);
+            } else {
+              const roomEdge = x - run.maxRightL - 3;
+              const roomNeighbor = laneSlots.rightA - x - travelStroke * 1.05 - (compact ? 4.2 : 8.5);
+              ampRow[i] = clamp(Math.min(roomEdge, roomNeighbor) * 0.8, 0, baseAmp);
+            }
+          } else if (inf.type === 'gap' && inf.gap) {
+            const iv = inf.gap;
+            const inset = Math.min((iv[1] - iv[0]) * 0.22, travelStroke * 1.5 + 6);
+            const useL = iv[0] + inset, useR = iv[1] - inset;
+            const minSpace = Math.min(useR - useL, 2 * travelStroke + 14);
+            let gl = clamp(openL, useL, useR);
+            let gr = clamp(openR, useL, useR);
+            if (gr - gl < minSpace) {
+              const m = clamp((iv[0] + iv[1]) * 0.5, useL + minSpace * 0.5, useR - minSpace * 0.5);
+              gl = m - minSpace * 0.5; gr = m + minSpace * 0.5;
+            }
+            const x = isLeftMid ? gl : gr;
+            targets[i] = low[i] = high[i] = x;
+            pinned[i] = 1;
+            ampRow[i] = clamp(((gr - gl) * 0.5 - travelStroke * 0.55 - 2) * 0.8, 0, baseAmp);
+          } else {
+            targets[i] = isLeftMid ? openL : openR;
+            const iv = inf.centerInt || [edgeMin, maxX];
+            low[i] = iv[0];
+            high[i] = iv[1];
+            ampRow[i] = baseAmp;
+          }
+        }
+        // Open rows ease from one fixed slot through the centre and back again.
+        // Quintic easing keeps the bends round even when a band is short.
+        const xg = new Float32Array(targets.length);
+        const ease5 = (v) => { const c = clamp(v, 0, 1); return c * c * c * (c * (c * 6 - 15) + 10); };
+        xg.set(targets);
+        let oi = 0;
+        while (oi < targets.length) {
+          if (pinned[oi]) { oi += 1; continue; }
+          const a = oi;
+          while (oi < targets.length && !pinned[oi]) oi += 1;
+          const b = oi - 1;
+          const openVal = targets[a];
+          const leftVal = a > 0 ? targets[a - 1] : openVal;
+          const rightVal = b < targets.length - 1 ? targets[b + 1] : openVal;
+          const len = b - a + 1;
+          const leftMoving = Math.abs(leftVal - openVal) > 0.5;
+          const rightMoving = Math.abs(rightVal - openVal) > 0.5;
+          for (let k = a; k <= b; k += 1) {
+            let v = openVal;
+            if (leftMoving && !rightMoving) {
+              v = lerp(leftVal, openVal, ease5((k - a + 1) / len));
+            } else if (!leftMoving && rightMoving) {
+              v = lerp(openVal, rightVal, ease5((k - a + 1) / len));
+            } else if (leftMoving && rightMoving) {
+              const leftLen = Math.max(1, Math.ceil(len / 2));
+              const rightLen = Math.max(1, len - leftLen);
+              if (k - a < leftLen) {
+                const u = leftLen <= 1 ? 0.5 : (k - a) / leftLen;
+                v = lerp(leftVal, openVal, ease5(u));
+              } else {
+                const p = rightLen <= 1 ? 0.5 : (k - (a + leftLen) + 1) / rightLen;
+                v = lerp(openVal, rightVal, ease5(p));
+              }
+            }
+            xg[k] = clamp(v, low[k], high[k]);
+          }
+        }
+        guide.set(xg);
+        // Taper the coil wave smoothly on both sides of each fixed/open boundary.
+        const taperAcross = (boundary) => {
+          for (let d = 0; d <= 2; d += 1) {
+            const factor = d === 0 ? 0.2 : d === 1 ? 0.55 : 0.85;
+            const l = boundary - d, r = boundary + 1 + d;
+            if (l >= 0) ampRow[l] *= factor;
+            if (r < rows.length) ampRow[r] *= factor;
+          }
+        };
+        let fi = 0;
+        while (fi < rows.length) {
+          if (pinned[fi]) { fi += 1; continue; }
+          const fa = fi;
+          while (fi < rows.length && !pinned[fi]) fi += 1;
+          const fb = fi - 1;
+          if (fa > 0) taperAcross(fa - 1);
+          if (fb < rows.length - 1) taperAcross(fb);
+        }
       } else {
-        xSlot = rightLaneCx + (snake.slot - 0.5) * rightSpan * 0.12;
-        const innerRoom = xSlot - (rightEdge + edgeMin);
-        const outerRoom = w - edgeMin - xSlot;
-        waveAmp = Math.max(0, Math.min(rightSpan * 0.36, compact ? 13 : 32, innerRoom, outerRoom));
+        const s = laneSlots[slot];
+        guide.fill(s);
+        baseAmp = compact ? (slot === 'leftA' || slot === 'leftB' ? 2.4 : 4.0) : (slot === 'leftA' || slot === 'leftB' ? 7.5 : 10.5);
       }
-      const travelX = (q) => {
-        const enterWave = smoothstep(qStart, qStart + 0.055, q);
-        const settleWave = 1 - smoothstep(qApp - 0.075, qApp, q);
-        const wave = Math.sin(TAU * (snake.coilFreq * (q - qStart) + snake.coilPhase));
-        return clamp(xSlot + waveAmp * wave * enterWave * settleWave, edgeMin, w - edgeMin);
-      };
-      const S0 = { x: xSlot, y: bandY(qStart) };
-      const SLast = { x: xSlot, y: bandY(qApp) };
+      const waveWindow = (q) => smoothstep(qStart, qStart + 0.055, q) * (1 - smoothstep(qApp - 0.07, qApp, q));
+      const fx = new Float32Array(rows.length);
+      for (let i = 0; i < rows.length; i += 1) {
+        const q = rows[i].q;
+        const amp = isMid ? ampRow[i] : baseAmp;
+        fx[i] = guide[i] + amp * Math.sin(TAU * (snake.coilFreq * q + snake.coilPhase)) * waveWindow(q);
+      }
+      const rowSpan = qApp - qStart;
+      function travelX(q) {
+        const t = clamp((q - qStart) / rowSpan, 0, 1) * POST_ROWS;
+        const i = Math.min(POST_ROWS - 1, Math.floor(t));
+        const f = t - i;
+        const p0 = fx[Math.max(0, i - 1)], p1 = fx[i], p2 = fx[i + 1], p3 = fx[Math.min(POST_ROWS, i + 2)];
+        return 0.5 * (2 * p1 + (p2 - p0) * f + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f * f + (-p0 + 3 * p1 - 3 * p2 + p3) * f * f * f);
+      }
+      const S0 = { x: travelX(qStart), y: bandY(qStart) };
+      const SLast = { x: travelX(qApp), y: bandY(qApp) };
+      const eps = 0.002;
+      let t0x = S0.x - travelX(qStart - eps), t0y = S0.y - bandY(qStart - eps);
+      let t0l = Math.max(1e-4, Math.hypot(t0x, t0y)); t0x /= t0l; t0y /= t0l;
+      let t1x = travelX(qApp) - travelX(qApp - eps), t1y = SLast.y - bandY(qApp - eps);
+      let t1l = Math.max(1e-4, Math.hypot(t1x, t1y)); t1x /= t1l; t1y /= t1l;
 
-      // 2. Sweep out of the icon along its own tangent, then ease down into the lane.
+      // 2. Short join: leave the icon on its own tangent, ease into the lane.
       let itx = E.x - Eprev.x, ity = E.y - Eprev.y;
       const il = Math.max(1e-4, Math.hypot(itx, ity));
       itx /= il; ity /= il;
-      const jt = bestJoinHandles(E, itx, ity, S0, 0, 1, w);
+      const jt = bestJoinHandles(E, itx, ity, S0, t0x, t0y, w, edgeMin, docHeight);
       const jc1 = { x: E.x + itx * jt.h1, y: E.y + ity * jt.h1 };
-      const jc2 = { x: S0.x - 0, y: S0.y - jt.h2 };
+      const jc2 = { x: S0.x - t0x * jt.h2, y: S0.y - t0y * jt.h2 };
 
-      // 3. Curve from the end of the lane into the start of the letter stroke.
+      // 3. Encounter-free approach into the first point of the letter stroke.
       const p0 = target[0];
-      const ap = bestApproachHandles(SLast, 0, 1, p0, startVx, startVy, obstacles, w, docHeight);
-      const ac1 = { x: SLast.x, y: SLast.y + ap.h1 };
+      const ap = bestApproachHandles(SLast, t1x, t1y, p0, startVx, startVy, obstacles, docHeight, edgeMin, maxX, wordStroke * 0.5);
+      const ac1 = { x: SLast.x + t1x * ap.h1, y: SLast.y + t1y * ap.h1 };
       const ac2 = { x: p0.x - startVx * ap.h2, y: p0.y - startVy * ap.h2 };
 
-      // 4. Dense route: one exact, C1-continuous curve per stage, sampled in qh.
+      // 4. One dense C1 route, sampled once here. It is never evaluated per frame.
       const qS0h = qIE + (1 - qIE) * qStart;
       const qAppH = qIE + (1 - qIE) * qApp;
       const routeX = new Float32Array(ROUTE_RES + 1), routeY = new Float32Array(ROUTE_RES + 1);
-      for (let r = 0; r <= ROUTE_RES; r++) {
+      for (let r = 0; r <= ROUTE_RES; r += 1) {
         const qh = r / ROUTE_RES;
         let x, y;
         if (qh <= qIE) {
-          const p = iconPoint(qh / qIE);
-          x = p.x; y = p.y;
+          const p = iconPoint(qh / qIE); x = p.x; y = p.y;
         } else if (qh <= qS0h) {
           const t = (qh - qIE) / Math.max(1e-6, qS0h - qIE), u = 1 - t;
           x = u * u * u * E.x + 3 * u * u * t * jc1.x + 3 * u * t * t * jc2.x + t * t * t * S0.x;
@@ -637,17 +891,52 @@
         routeX[r] = x; routeY[r] = y;
       }
       const routeCum = new Float32Array(ROUTE_RES + 1);
-      for (let r = 1; r <= ROUTE_RES; r++) {
+      for (let r = 1; r <= ROUTE_RES; r += 1) {
         routeCum[r] = routeCum[r - 1] + Math.hypot(routeX[r] - routeX[r - 1], routeY[r] - routeY[r - 1]);
       }
       snake.qIE = qIE;
       snake.qLS = qLS;
       snake.qhLS = targetQhStart;
       snake.qApp = qApp;
+      snake.qStart = qStart;
       snake.routeX = routeX;
       snake.routeY = routeY;
       snake.routeCum = routeCum;
       snake.target = target;
+    });
+    precomputePostFrames();
+  }
+
+  function precomputePostFrames() {
+    postSnakes.forEach((snake, index) => {
+      const total = (POST_FRAMES + 1) * POST_SAMPLES;
+      const px = new Float32Array(total), py = new Float32Array(total);
+      const alpha = new Float32Array(POST_FRAMES + 1), width = new Float32Array(POST_FRAMES + 1);
+      const rr = new Float32Array(POST_FRAMES + 1), gg = new Float32Array(POST_FRAMES + 1), bb = new Float32Array(POST_FRAMES + 1);
+      const shadowA = new Float32Array(POST_FRAMES + 1), shadowB = new Float32Array(POST_FRAMES + 1);
+      for (let f = 0; f <= POST_FRAMES; f += 1) {
+        const u = f / POST_FRAMES;
+        const range = postBodyRange(snake, u);
+        const lit = smoothstep(snake.qLS - 0.12, snake.qLS - 0.01, u);
+        const settle = smoothstep(snake.qLS - 0.09, snake.qLS + 0.01, u);
+        const shimmer = 1 + 0.012 * Math.sin(u * 30 + index * 1.9) * (1 - settle);
+        alpha[f] = range.headQh - range.tailQh < 0.0006 ? 0 : lerp(0.95, 1, lit);
+        width[f] = lerp(view.travelStroke, view.wordStroke, settle) * shimmer;
+        rr[f] = lerp(TRAVEL_RGB[0], ACCENT_RGB[0], lit);
+        gg[f] = lerp(TRAVEL_RGB[1], ACCENT_RGB[1], lit);
+        bb[f] = lerp(TRAVEL_RGB[2], ACCENT_RGB[2], lit);
+        shadowA[f] = 0.03 + 0.2 * lit;
+        shadowB[f] = Math.max(5, view.bigSize * 0.05) * (0.28 + 0.72 * lit);
+        if (alpha[f] <= 0) continue;
+        const s0 = postCumAt(snake, range.tailQh), s1 = postCumAt(snake, range.headQh);
+        const off = f * POST_SAMPLES;
+        for (let j = 0; j < POST_SAMPLES; j += 1) {
+          postRouteArc(snake, lerp(s0, s1, j / (POST_SAMPLES - 1)), scratchPoint);
+          px[off + j] = scratchPoint.x;
+          py[off + j] = scratchPoint.y;
+        }
+      }
+      snake.frames = { x: px, y: py, alpha, width, rr, gg, bb, shadowA, shadowB };
     });
   }
 
@@ -751,32 +1040,34 @@
   }
 
   function drawPostSnakes(q, sy) {
+    // Per frame: blend two frames that were built once in precomputePostFrames().
+    const u = clamp(q, 0, 1);
+    const fp = u * POST_FRAMES;
+    const f0 = Math.min(POST_FRAMES - 1, Math.floor(fp));
+    const t = fp - f0;
+    const f1 = f0 + 1;
+    const o0 = f0 * POST_SAMPLES;
+    const o1 = f1 * POST_SAMPLES;
     ctx.save();
     for (let i = 0; i < postSnakes.length; i += 1) {
-      const snake = postSnakes[i];
-      if (!snake.routeX) continue;
-      const range = postBodyRange(snake, q);
-      if (range.headQh - range.tailQh < 0.0006) continue;
-
-      const lit = smoothstep(snake.qLS - 0.12, snake.qLS - 0.01, q);
-      const settle = smoothstep(snake.qLS - 0.09, snake.qLS + 0.01, q);
-      const r = Math.round(lerp(TRAVEL_RGB[0], ACCENT_RGB[0], lit));
-      const g = Math.round(lerp(TRAVEL_RGB[1], ACCENT_RGB[1], lit));
-      const b = Math.round(lerp(TRAVEL_RGB[2], ACCENT_RGB[2], lit));
-      const shimmer = 1 + 0.012 * Math.sin(q * 30 + i * 1.9) * (1 - settle);
-      ctx.globalAlpha = lerp(0.95, 1, lit);
-      ctx.lineWidth = lerp(view.travelStroke, view.wordStroke, settle) * shimmer;
+      const sn = postSnakes[i];
+      const fr = sn.frames;
+      if (!fr) continue;
+      const a = lerp(fr.alpha[f0], fr.alpha[f1], t);
+      if (a <= 0.001) continue;
+      ctx.globalAlpha = a;
+      ctx.lineWidth = lerp(fr.width[f0], fr.width[f1], t);
+      const r = Math.round(lerp(fr.rr[f0], fr.rr[f1], t));
+      const g = Math.round(lerp(fr.gg[f0], fr.gg[f1], t));
+      const b = Math.round(lerp(fr.bb[f0], fr.bb[f1], t));
       ctx.strokeStyle = `rgb(${r}, ${g}, ${b})`;
-      ctx.shadowColor = `rgba(245, 234, 219, ${(0.03 + 0.2 * lit).toFixed(3)})`;
-      ctx.shadowBlur = Math.max(5, view.bigSize * 0.05) * (0.28 + 0.72 * lit);
-
-      const s0 = postCumAt(snake, range.tailQh), s1 = postCumAt(snake, range.headQh);
+      const sa = lerp(fr.shadowA[f0], fr.shadowA[f1], t);
+      ctx.shadowColor = `rgba(245, 234, 219, ${sa.toFixed(3)})`;
+      ctx.shadowBlur = lerp(fr.shadowB[f0], fr.shadowB[f1], t);
       for (let j = 0; j < POST_SAMPLES; j += 1) {
-        postRouteArc(snake, lerp(s0, s1, j / (POST_SAMPLES - 1)), scratchPoint);
-        postX[j] = scratchPoint.x;
-        postY[j] = scratchPoint.y - sy;
+        postX[j] = lerp(fr.x[o0 + j], fr.x[o1 + j], t);
+        postY[j] = lerp(fr.y[o0 + j], fr.y[o1 + j], t) - sy;
       }
-
       strokeSmoothPath(postX, postY, POST_SAMPLES);
     }
     ctx.restore();
