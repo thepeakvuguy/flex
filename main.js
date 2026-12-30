@@ -5,9 +5,6 @@
 
   const reduceQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
   const hero = document.querySelector('.hero');
-  const footer = document.querySelector('.site-footer');
-  const heroTitle = document.querySelector('.hero__title');
-  const heroAside = document.querySelector('.hero__aside');
   const firstChapter = document.querySelector('.chapter');
   const canvas = document.getElementById('ribbon-canvas');
   const introCue = document.getElementById('intro-cue');
@@ -133,8 +130,8 @@
     { kind: 'fBar', pathIndex: 2, from: 0.5, to: 1, delay: 0.0, lane: 'leftA', coilFreq: 2.7, coilPhase: 0.06, yFreq: 1.08, yPhase: 0.1, yAmp: 0.032 },
     { kind: 'l', pathIndex: 1, from: 0, to: 1, delay: 0.014, lane: 'leftB', coilFreq: 2.7, coilPhase: 0.22, yFreq: 1.02, yPhase: 0.4, yAmp: 0.03 },
     { kind: 'e', pathIndex: 0, from: 0.22, to: 0.4, delay: 0.028, lane: 'midL', coilFreq: 3.2, coilPhase: 0.32, yFreq: 1.22, yPhase: 0.85, yAmp: 0.031 },
-    { kind: 'fStem', pathIndex: 0, from: 1, to: 0.4, delay: 0.042, lane: 'midR', coilFreq: 3.2, coilPhase: 0.16, yFreq: 1.14, yPhase: 0.3, yAmp: 0.029 },
-    { kind: 'x1', pathIndex: 2, from: 0, to: 0.5, delay: 0.056, lane: 'rightA', coilFreq: 2.9, coilPhase: 0.5, yFreq: 1.18, yPhase: 0.65, yAmp: 0.03 },
+    { kind: 'fStem', pathIndex: 2, from: 0, to: 0.5, delay: 0.042, lane: 'midR', coilFreq: 3.2, coilPhase: 0.16, yFreq: 1.14, yPhase: 0.3, yAmp: 0.029 },
+    { kind: 'x1', pathIndex: 0, from: 1, to: 0.4, delay: 0.056, lane: 'rightA', coilFreq: 2.9, coilPhase: 0.5, yFreq: 1.18, yPhase: 0.65, yAmp: 0.03 },
     { kind: 'x2', pathIndex: 0, from: 0, to: 0.22, delay: 0.07, lane: 'rightB', coilFreq: 3.1, coilPhase: 0.74, yFreq: 1.1, yPhase: 0.52, yAmp: 0.032 }
   ];
 
@@ -231,6 +228,7 @@
   let rafId = null;
   let resizeRaf = null;
   let lastFrame = performance.now();
+  let postLayoutKey = '';
   let touchLastY = null;
   let touchMode = null;
 
@@ -260,7 +258,18 @@
       ribbon.route = buildSnakeRoute(ribbon);
     });
 
-    buildPostRoutes();
+    const sy = window.scrollY || window.pageYOffset || 0;
+    const docHeight = Math.max(window.innerHeight, document.documentElement.scrollHeight || window.innerHeight);
+    const keyParts = [Math.round(w), Math.round(h), Math.round(sy), Math.round(docHeight)];
+    document.querySelectorAll('.site-header, .chapter__index, .chapter__title, .chapter__copy > p, .statement__quote, .site-footer .brand--footer, .site-footer__meta, .site-footer__wordmark').forEach((el) => {
+      const r = el.getBoundingClientRect();
+      keyParts.push(Math.round(r.left), Math.round(r.top + sy), Math.round(r.right), Math.round(r.bottom + sy));
+    });
+    const nextKey = keyParts.join(',');
+    if (nextKey !== postLayoutKey && (!document.fonts || document.fonts.status !== 'loading')) {
+      postLayoutKey = nextKey;
+      buildPostRoutes();
+    }
   }
 
   /* ---------- Snake routes: from above the top edge into the icon, then along its path ---------- */
@@ -420,7 +429,7 @@
         const c1 = { x: E.x + t1x * f1 * L, y: E.y + t1y * f1 * L };
         const c2 = { x: S.x - t2x * f2 * L, y: S.y - t2y * f2 * L };
         let inside = true;
-        for (let i = 1; i < 20 && inside; i += 1) {
+        for (let i = 1; i < 56 && inside; i += 1) {
           const t = i / 20, u = 1 - t;
           const x = u * u * u * E.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * S.x;
           const y = u * u * u * E.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * S.y;
@@ -437,14 +446,14 @@
   }
 
   function approachHitsObstacle(S, c1, c2, P, obstacles, edgeMin, maxX, docHeight, strokeHalf) {
-    for (let i = 1; i < 26; i++) {
-      const t = i / 26, u = 1 - t;
+    for (let i = 1; i < 64; i++) {
+      const t = i / 64, u = 1 - t;
       const x = u * u * u * S.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * P.x;
       const y = u * u * u * S.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * P.y;
       if (x < edgeMin || x > maxX || y > docHeight - strokeHalf - 1) return true;
       for (let oi = 0; oi < obstacles.length; oi++) {
         const o = obstacles[oi];
-        if (x > o.l && x < o.r && y > o.t && y < o.b) return true;
+        if (x > o.l - 1.5 && x < o.r + 1.5 && y > o.t - 1.5 && y < o.b + 1.5) return true;
       }
     }
     return false;
@@ -496,11 +505,8 @@
       leftA: edgeMin + leftSpan * (compact ? 0.10 : 0.24),
       leftB: edgeMin + leftSpan * (compact ? 0.42 : 0.56),
       rightA: rightEdge + rightSpan * 0.45,
-      rightB: rightEdge + rightSpan * (compact ? 0.78 : 0.78),
-      midRFallback: rightEdge + rightSpan * 0.12
+      rightB: rightEdge + rightSpan * (compact ? 0.78 : 0.78)
     };
-    view.leftLaneCx = edgeMin + leftSpan * 0.5;
-    view.rightLaneCx = rightEdge + rightSpan * 0.5;
 
     const obstacles = [];
     const obstacleSelector = '.site-header, .chapter__index, .chapter__title, .chapter__copy > p, .statement__quote, .site-footer .brand--footer, .site-footer__meta';
@@ -577,8 +583,8 @@
     const midOff = compact ? 10 : 18;
     const minMidW = 2.2 * travelStroke + 60;
     const cx = w * 0.5;
-    const openL = compact ? w * 0.30 : cx - midOff;
-    const openR = compact ? w * 0.70 : cx + midOff;
+    const openL = compact ? w * 0.37 : cx - midOff;
+    const openR = compact ? w * 0.63 : cx + midOff;
 
     function freeIntervalsAt(y) {
       const spans = [];
@@ -646,7 +652,10 @@
     const targetCount = 36;
 
     postSnakes.forEach((snake) => {
-      const cell = WORD_CELLS[cellOf[snake.kind]];
+      // On phones the right-hand lanes sit close together, so swap the two
+      // right-side landings to keep their joins from weaving.
+      const routeKind = compact && snake.lane === 'midR' ? 'x1' : compact && snake.lane === 'rightA' ? 'fStem' : snake.kind;
+      const cell = WORD_CELLS[cellOf[routeKind]];
       const pathEl = pathEls[snake.pathIndex];
       const pathLen = iconLengths[snake.pathIndex];
       const iconFrom = snake.from * pathLen;
@@ -658,8 +667,8 @@
       const E = iconPoint(1), Eprev = iconPoint(1 - 1 / iconNodes);
       const cellX = word.x + cell[0] * word.w;
       const cellW = cell[1] * word.w;
-      const target = sampleWordShape(snake.kind, targetCount, cellX, cellW, word);
-      const firstLocalY = WORD_BEZIERS[snake.kind][0][0][1];
+      const target = sampleWordShape(routeKind, targetCount, cellX, cellW, word);
+      const firstLocalY = WORD_BEZIERS[routeKind][0][0][1];
       const startFinalY = word.y + firstLocalY * word.h;
       const qLS = clamp((startFinalY - h * 0.86) / maxScroll, 0.83, 0.95);
       const qIE = clamp(0.045 + snake.delay * 0.3, 0.045, 0.075);
@@ -885,7 +894,7 @@
           y = u * u * u * SLast.y + 3 * u * u * t * ac1.y + 3 * u * t * t * ac2.y + t * t * t * p0.y;
         } else {
           const u = clamp((qh - targetQhStart) / Math.max(1e-6, 1 - targetQhStart), 0, 1);
-          const p = evalWordShape(snake.kind, u, cellX, cellW, word);
+          const p = evalWordShape(routeKind, u, cellX, cellW, word);
           x = p.x; y = p.y;
         }
         routeX[r] = x; routeY[r] = y;
