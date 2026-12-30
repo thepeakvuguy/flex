@@ -1,1616 +1,1063 @@
 (() => {
   'use strict';
 
-  document.documentElement.classList.add('js');
-
   const reduceQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const hero = document.querySelector('.hero');
-  const firstChapter = document.querySelector('.chapter');
-  const canvas = document.getElementById('ribbon-canvas');
-  const introCue = document.getElementById('intro-cue');
-  const pathEls = Array.from(document.querySelectorAll('#flex-path-1, #flex-path-2, #flex-path-3'));
-  const revealItems = Array.from(document.querySelectorAll('.reveal'));
+  const reduced = reduceQuery.matches;
+  const html = document.documentElement;
+  const TAU = Math.PI * 2;
+  const GLYPH_STACK = 'ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
+  const ALPHABET = '.,:~-=+x*svO08#%MW@';
+  const PALETTE = ['#8c7d68', '#a4947c', '#bfae93', '#d6c4a7', '#e8d5b7', '#f5e6cf', '#fff4e4', '#fffaf3'];
+
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  const smoothstep = (a, b, value) => {
+    const t = clamp((value - a) / (b - a), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  const fract = (value) => value - Math.floor(value);
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+  function debounce(fn, wait) {
+    let timer = 0;
+    return (...args) => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => fn(...args), wait);
+    };
+  }
+
+  /* ---------- Top bar ---------- */
+
+  const topbar = $('#topbar');
+  function updateTopbar() {
+    if (!topbar) return;
+    topbar.classList.toggle('is-scrolled', (window.scrollY || window.pageYOffset || 0) > 24);
+  }
+  updateTopbar();
+  window.addEventListener('scroll', updateTopbar, { passive: true });
 
   /* ---------- Section reveals ---------- */
 
-  function showAllReveals() {
-    revealItems.forEach((item) => item.classList.add('is-visible'));
-  }
-
-  if (reduceQuery.matches || !('IntersectionObserver' in window)) {
-    showAllReveals();
-  } else if (revealItems.length) {
+  const revealItems = $$('.reveal');
+  if (!reduced && 'IntersectionObserver' in window && revealItems.length) {
+    html.classList.add('motion-ready');
     const revealObserver = new IntersectionObserver(
       (entries, observer) => {
         entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('is-visible');
-            observer.unobserve(entry.target);
-          }
+          if (!entry.isIntersecting) return;
+          entry.target.classList.add('is-visible');
+          observer.unobserve(entry.target);
         });
       },
-      { threshold: 0.12, rootMargin: '0px 0px -7% 0px' }
+      { threshold: 0.12, rootMargin: '0px 0px -6% 0px' }
     );
     revealItems.forEach((item) => revealObserver.observe(item));
   }
 
-  const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
-  const supported = Boolean(
-    hero &&
-      canvas &&
-      ctx &&
-      introCue &&
-      pathEls.length === 3 &&
-      typeof Path2D !== 'undefined'
-  );
+  /* ---------- ASCII headline renderer ----------
+     A word is set in DM Sans on a hidden mask, sampled into a character
+     grid, then drawn from a pre-built glyph atlas. The HTML text stays in
+     the page underneath, so nothing is lost when scripting is unavailable. */
 
-  if (!supported) {
-    document.documentElement.classList.remove('intro-lock');
-    if (hero) {
-      hero.style.setProperty('--copy-opacity', '1');
-      hero.style.setProperty('--copy-shift', '0px');
-      hero.style.setProperty('--cue-opacity', '0');
-      hero.style.setProperty('--eyebrow-opacity', '1');
-    }
-    if (introCue) introCue.tabIndex = -1;
-    if (canvas) canvas.style.display = 'none';
-    document.documentElement.classList.add('stage-off');
-    return;
-  }
+  class AsciiHeadline {
+    constructor(root, options = {}) {
+      this.root = root;
+      this.box = Boolean(options.box);
+      this.canvas = $('canvas', root);
+      this.ctx = this.canvas && typeof this.canvas.getContext === 'function' ? this.canvas.getContext('2d') : null;
+      this.textEl = $(this.box ? '.ascii-word__fallback' : '.ascii-word__text', root);
+      this.words = Array.isArray(options.words) ? options.words : null;
+      this.interval = options.interval || 2800;
+      this.introDuration = options.introDuration || 1000;
+      this.wave = options.wave === undefined ? 1 : options.wave;
+      this.boxFill = options.boxFill || 0.64;
+      this.hoverRipple = Boolean(options.hoverRipple);
+      this.settle = options.settle || null;
+      this.onMeta = typeof options.onMeta === 'function' ? options.onMeta : null;
+      this.reduced = Boolean(options.reduced);
 
-  /* ---------- Constants ---------- */
+      this.wordIndex = 0;
+      this.word = this.words ? this.words[0] : ((this.textEl && this.textEl.textContent.trim()) || 'flow');
+      this.fallbackWord = options.placeholder || (this.box ? 'flow' : this.word);
+      if (this.words && this.textEl) this.textEl.textContent = this.word;
 
-  const ICON_VIEW = 24;
-  const ICON_CENTER = 12;
-  const RIBBON_WIDTH_UNITS = 0.95;
-  const RIBBON_COLOR = '#f5eadb';
-  const RIBBON_GLOW = 'rgba(245, 234, 219, 0.24)';
-  const TARGET_SAMPLES = 72;
-  const ENTRY_SAMPLES = 72;
-  const SNAKE_SAMPLES = 28;
-  const SNAP_MS = 720;
-  const SNAP_THRESHOLD = 0.985;
-  const WHEEL_SENSITIVITY = 0.00072;
-  const TOUCH_SENSITIVITY = 0.00155;
+      this.ready = false;
+      this.visible = false;
+      this.playing = false;
+      this.activated = false;
+      this.settling = false;
+      this.settled = false;
+      this.elapsed = 0;
+      this.lastFrame = 0;
+      this.raf = 0;
+      this.lastSwitch = 0;
+      this.focusX = 0.5;
+      this.hoverTime = -1e9;
+      this.cells = null;
+      this.atlas = null;
 
-  const RIBBON_DEFS = [
-    {
-      pathIndex: 0,
-      from: 0,
-      to: 0.5,
-      startDelay: 0.0,
-      enterX: 0.27,
-      curveX: -0.24
-    },
-    {
-      pathIndex: 0,
-      from: 0.5,
-      to: 1,
-      startDelay: 0.13,
-      enterX: 0.55,
-      curveX: 0.22
-    },
-    {
-      pathIndex: 1,
-      from: 0,
-      to: 1,
-      startDelay: 0.26,
-      enterX: 0.39,
-      curveX: -0.17
-    },
-    {
-      pathIndex: 2,
-      from: 0,
-      to: 1,
-      startDelay: 0.39,
-      enterX: 0.72,
-      curveX: 0.19
-    }
-  ];
+      if (!this.canvas || !this.ctx || !this.textEl) return;
 
-  const POST_SAMPLES = 60;
-  const POST_ROWS = 96;
-  const POST_FRAMES = 160;
-  const ROUTE_RES = 960;
-  const WORD_ASPECT = 3.1;
-  const TRAVEL_RGB = [84, 76, 64];
-  const ACCENT_RGB = [245, 234, 219];
-  const TAU = Math.PI * 2;
-  const WORD_CELLS = {
-    f: [0.0, 0.23],
-    l: [0.27, 0.075],
-    e: [0.38, 0.23],
-    x: [0.69, 0.23]
-  };
+      // Reduced motion: the footer wordmark is complete as plain text.
+      if (this.reduced && this.settle) return;
 
-  // The hero icon splits into six soft snakes: two keep the left lane, two keep
-  // the middle lane, two keep the right lane. Each has one short route and
-  // settles into its own stroke of the lowercase wordmark.
-  const POST_SNAKES = [
-    { kind: 'fBar', pathIndex: 2, from: 0.5, to: 1, delay: 0.0, lane: 'leftA', coilFreq: 2.7, coilPhase: 0.06, yFreq: 1.08, yPhase: 0.1, yAmp: 0.032 },
-    { kind: 'l', pathIndex: 1, from: 0, to: 1, delay: 0.014, lane: 'leftB', coilFreq: 2.7, coilPhase: 0.22, yFreq: 1.02, yPhase: 0.4, yAmp: 0.03 },
-    { kind: 'e', pathIndex: 0, from: 0.22, to: 0.4, delay: 0.028, lane: 'midL', coilFreq: 3.2, coilPhase: 0.32, yFreq: 1.22, yPhase: 0.85, yAmp: 0.031 },
-    { kind: 'fStem', pathIndex: 2, from: 0, to: 0.5, delay: 0.042, lane: 'midR', coilFreq: 3.2, coilPhase: 0.16, yFreq: 1.14, yPhase: 0.3, yAmp: 0.029 },
-    { kind: 'x1', pathIndex: 0, from: 1, to: 0.4, delay: 0.056, lane: 'rightA', coilFreq: 2.9, coilPhase: 0.5, yFreq: 1.18, yPhase: 0.65, yAmp: 0.03 },
-    { kind: 'x2', pathIndex: 0, from: 0, to: 0.22, delay: 0.07, lane: 'rightB', coilFreq: 3.1, coilPhase: 0.74, yFreq: 1.1, yPhase: 0.52, yAmp: 0.032 }
-  ];
-
-  // Every stroke is a chain of cubic Beziers with matched tangents. Lowercase
-  // e and x sit on the x-height, so the finished footer word reads "flex".
-  const WORD_BEZIERS = {
-    fStem: [
-      [[1.0, 0.075], [0.8, 0.065], [0.6, 0.0], [0.46, 0.0]],
-      [[0.46, 0.0], [0.34, 0.0], [0.16, 0.04], [0.16, 0.18]],
-      [[0.16, 0.18], [0.16, 0.42], [0.16, 0.68], [0.16, 0.92]]
-    ],
-    fBar: [[[0.02, 0.438], [0.34, 0.442], [0.66, 0.446], [1.0, 0.45]]],
-    l: [[[0.5, 0.04], [0.5, 0.33], [0.5, 0.64], [0.5, 0.92]]],
-    e: [
-      [[0.94, 0.655], [0.94, 0.815], [0.743, 0.945], [0.5, 0.945]],
-      [[0.5, 0.945], [0.257, 0.945], [0.06, 0.815], [0.06, 0.655]],
-      [[0.06, 0.655], [0.06, 0.495], [0.257, 0.365], [0.5, 0.365]],
-      [[0.5, 0.365], [0.5333, 0.365], [0.5667, 0.365], [0.60, 0.365]],
-      [[0.60, 0.365], [0.90, 0.365], [0.90, 0.70], [0.60, 0.70]],
-      [[0.60, 0.70], [0.4333, 0.70], [0.2667, 0.70], [0.10, 0.70]]
-    ],
-    x1: [[[0.08, 0.4], [0.28, 0.56], [0.62, 0.82], [0.92, 0.93]]],
-    x2: [[[0.92, 0.4], [0.78, 0.55], [0.48, 0.78], [0.08, 0.93]]]
-  };
-
-  /* ---------- Helpers ---------- */
-
-  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-  const lerp = (a, b, t) => a + (b - a) * t;
-
-  function smoothstep(a, b, value) {
-    const t = clamp((value - a) / (b - a), 0, 1);
-    return t * t * (3 - 2 * t);
-  }
-
-  function easeInOutCubic(t) {
-    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-  }
-
-  /* ---------- Icon targets in 24-unit viewBox space ---------- */
-
-  const iconPaths = pathEls.map((el) => new Path2D(el.getAttribute('d')));
-  const iconLengths = pathEls.map((el) => el.getTotalLength());
-
-  const ribbons = RIBBON_DEFS.map((def) => {
-    const pathLength = iconLengths[def.pathIndex];
-    const start = def.from * pathLength;
-    const end = def.to * pathLength;
-    const targetX = new Float32Array(TARGET_SAMPLES);
-    const targetY = new Float32Array(TARGET_SAMPLES);
-
-    for (let j = 0; j < TARGET_SAMPLES; j += 1) {
-      const point = pathEls[def.pathIndex].getPointAtLength(lerp(start, end, j / (TARGET_SAMPLES - 1)));
-      targetX[j] = point.x;
-      targetY[j] = point.y;
-    }
-
-    return { ...def, targetX, targetY, route: null };
-  });
-
-  /* ---------- Canvas view + scene ---------- */
-
-  const view = {
-    w: 1,
-    h: 1,
-    dpr: 1,
-    bigCx: 0.5,
-    bigCy: 0.35,
-    bigSize: 200,
-    maxScroll: 1,
-    compact: false,
-    travelStroke: 12,
-    wordStroke: 24,
-    word: { x: 0, y: 0, w: 0, h: 0 }
-  };
-
-  const snakeX = new Float32Array(SNAKE_SAMPLES);
-  const snakeY = new Float32Array(SNAKE_SAMPLES);
-  const postX = new Float32Array(POST_SAMPLES);
-  const postY = new Float32Array(POST_SAMPLES);
-  const scratchPoint = { x: 0, y: 0 };
-  const postSnakes = POST_SNAKES.map((def) => ({ ...def, target: null }));
-
-  let introTarget = 0;
-  let introProgress = 0;
-  let released = false;
-  let snap = null;
-  let autoPlay = null;
-  let flowTarget = 0;
-  let flowProgress = 0;
-  let flowVel = 0;
-
-  let reduced = reduceQuery.matches;
-  let rafId = null;
-  let resizeRaf = null;
-  let lastFrame = performance.now();
-  let postLayoutKey = '';
-  let touchLastY = null;
-  let touchMode = null;
-
-  function updateView() {
-    const rect = canvas.getBoundingClientRect();
-    const w = Math.max(1, rect.width);
-    const h = Math.max(1, rect.height);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-    view.w = w;
-    view.h = h;
-    view.dpr = dpr;
-    view.bigCx = w * 0.5;
-    view.bigCy = h * (h < 560 ? 0.33 : 0.35);
-    view.bigSize = Math.max(140, Math.min(w * 0.56, h * 0.46, 460));
-
-    view.compact = w < 760;
-
-    const bufferWidth = Math.max(1, Math.round(w * dpr));
-    const bufferHeight = Math.max(1, Math.round(h * dpr));
-    if (canvas.width !== bufferWidth || canvas.height !== bufferHeight) {
-      canvas.width = bufferWidth;
-      canvas.height = bufferHeight;
-    }
-
-    ribbons.forEach((ribbon) => {
-      ribbon.route = buildSnakeRoute(ribbon);
-    });
-
-    const sy = window.scrollY || window.pageYOffset || 0;
-    const docHeight = Math.max(window.innerHeight, document.documentElement.scrollHeight || window.innerHeight);
-    const keyParts = [Math.round(w), Math.round(h), Math.round(sy), Math.round(docHeight)];
-    document.querySelectorAll('.site-header, .chapter__index, .chapter__title, .chapter__copy > p, .statement__quote, .site-footer .brand--footer, .site-footer__meta, .site-footer__wordmark').forEach((el) => {
-      const r = el.getBoundingClientRect();
-      keyParts.push(Math.round(r.left), Math.round(r.top + sy), Math.round(r.right), Math.round(r.bottom + sy));
-    });
-    const nextKey = keyParts.join(',');
-    if (nextKey !== postLayoutKey && (!document.fonts || document.fonts.status !== 'loading')) {
-      postLayoutKey = nextKey;
-      buildPostRoutes();
-    }
-  }
-
-  /* ---------- Snake routes: from above the top edge into the icon, then along its path ---------- */
-
-  function buildSnakeRoute(ribbon) {
-    const scale = view.bigSize / ICON_VIEW;
-    const cx = view.bigCx;
-    const cy = view.bigCy;
-
-    const targetX = new Float32Array(TARGET_SAMPLES);
-    const targetY = new Float32Array(TARGET_SAMPLES);
-    for (let j = 0; j < TARGET_SAMPLES; j += 1) {
-      targetX[j] = cx + (ribbon.targetX[j] - 12) * scale;
-      targetY[j] = cy + (ribbon.targetY[j] - 12) * scale;
-    }
-
-    const tx0 = targetX[0];
-    const ty0 = targetY[0];
-    let tanX = targetX[1] - tx0;
-    let tanY = targetY[1] - ty0;
-    const tanLen = Math.hypot(tanX, tanY) || 1;
-    tanX /= tanLen;
-    tanY /= tanLen;
-
-    const p0x = view.w * ribbon.enterX;
-    const p0y = -Math.max(34, view.h * 0.04);
-    const dx = tx0 - p0x;
-    const dist = Math.hypot(dx, ty0 - p0y) || 1;
-
-    const p1x = p0x + dx * 0.18 + ribbon.curveX * dist;
-    const p1y = p0y + dist * 0.44;
-    const p2x = tx0 - tanX * dist * 0.34;
-    const p2y = ty0 - tanY * dist * 0.34;
-
-    const px = [];
-    const py = [];
-    const cum = [0];
-    let prevX = 0;
-    let prevY = 0;
-    let total = 0;
-
-    for (let j = 0; j <= ENTRY_SAMPLES; j += 1) {
-      const t = j / ENTRY_SAMPLES;
-      const u = 1 - t;
-      const x = u * u * u * p0x + 3 * u * u * t * p1x + 3 * u * t * t * p2x + t * t * t * tx0;
-      const y = u * u * u * p0y + 3 * u * u * t * p1y + 3 * u * t * t * p2y + t * t * t * ty0;
-      if (j > 0) total += Math.hypot(x - prevX, y - prevY);
-      px.push(x);
-      py.push(y);
-      cum.push(total);
-      prevX = x;
-      prevY = y;
-    }
-
-    const entry = total;
-
-    for (let j = 1; j < TARGET_SAMPLES; j += 1) {
-      const x = targetX[j];
-      const y = targetY[j];
-      total += Math.hypot(x - prevX, y - prevY);
-      px.push(x);
-      py.push(y);
-      cum.push(total);
-      prevX = x;
-      prevY = y;
-    }
-
-    return {
-      x: Float32Array.from(px),
-      y: Float32Array.from(py),
-      cum: Float32Array.from(cum),
-      count: px.length,
-      length: total,
-      entry,
-      target: total - entry
-    };
-  }
-
-  function routePoint(route, s, out) {
-    const last = route.count - 1;
-    if (s <= 0) {
-      out.x = route.x[0];
-      out.y = route.y[0];
-      return;
-    }
-    if (s >= route.length) {
-      out.x = route.x[last];
-      out.y = route.y[last];
-      return;
-    }
-
-    let lo = 0;
-    let hi = last;
-    while (hi - lo > 1) {
-      const mid = (lo + hi) >> 1;
-      if (route.cum[mid] <= s) lo = mid;
-      else hi = mid;
-    }
-
-    const span = route.cum[hi] - route.cum[lo] || 1;
-    const f = (s - route.cum[lo]) / span;
-    out.x = route.x[lo] + (route.x[hi] - route.x[lo]) * f;
-    out.y = route.y[lo] + (route.y[hi] - route.y[lo]) * f;
-  }
-
-  /* ---------- Post-hero routes: hero icon -> empty lane -> footer word ---------- */
-
-  function evalWordShape(kind, u, cellX, cellW, word) {
-    const segs = WORD_BEZIERS[kind];
-    const total = segs.length;
-    const at = clamp(u, 0, 1) * total;
-    let idx = Math.min(total - 1, Math.floor(at));
-    let t = at - idx;
-    if (u >= 1) { idx = total - 1; t = 1; }
-    const s = segs[idx];
-    const omt = 1 - t;
-    const x = omt * omt * omt * s[0][0] + 3 * omt * omt * t * s[1][0] + 3 * omt * t * t * s[2][0] + t * t * t * s[3][0];
-    const y = omt * omt * omt * s[0][1] + 3 * omt * omt * t * s[1][1] + 3 * omt * t * t * s[2][1] + t * t * t * s[3][1];
-    return { x: cellX + x * cellW, y: word.y + y * word.h };
-  }
-
-  function sampleWordShape(kind, count, cellX, cellW, word) {
-    const pts = [];
-    for (let i = 0; i < count; i++) {
-      pts.push(evalWordShape(kind, i / (count - 1), cellX, cellW, word));
-    }
-    return pts;
-  }
-
-  function joinRadius(p0, c1, c2, p1) {
-    let minR = Infinity;
-    for (let i = 1; i < 120; i += 1) {
-      const t = i / 120, u = 1 - t;
-      const bx = 3 * (u * u * (c1.x - p0.x) + 2 * u * t * (c2.x - c1.x) + t * t * (p1.x - c2.x));
-      const by = 3 * (u * u * (c1.y - p0.y) + 2 * u * t * (c2.y - c1.y) + t * t * (p1.y - c2.y));
-      const ax = 6 * (u * (c2.x - 2 * c1.x + p0.x) + t * (p1.x - 2 * c2.x + c1.x));
-      const ay = 6 * (u * (c2.y - 2 * c1.y + p0.y) + t * (p1.y - 2 * c2.y + c1.y));
-      const speed = Math.hypot(bx, by);
-      if (speed < 1e-4) return 0;
-      const k = Math.abs(bx * ay - by * ax) / (speed * speed * speed);
-      const r = 1 / Math.max(1e-6, k);
-      if (r < minR) minR = r;
-    }
-    return minR;
-  }
-
-  function bestJoinHandles(E, t1x, t1y, S, t2x, t2y, w, edgeMin, docHeight) {
-    const L = Math.max(1, Math.hypot(S.x - E.x, S.y - E.y));
-    const lat = Math.max(18, Math.min(64, L * 0.12));
-    const minX = Math.max(edgeMin - 1, Math.min(E.x, S.x) - lat);
-    const maxX = Math.min(w - edgeMin + 1, Math.max(E.x, S.x) + lat);
-    const minY = Math.min(E.y, S.y) - Math.max(40, L * 0.18);
-    const maxY = Math.min(docHeight - 8, Math.max(E.y, S.y) + Math.max(24, L * 0.12));
-    let best = null;
-    for (let f1 = 0.06; f1 <= 1.2; f1 += 0.06) {
-      for (let f2 = 0.06; f2 <= 1.2; f2 += 0.06) {
-        const c1 = { x: E.x + t1x * f1 * L, y: E.y + t1y * f1 * L };
-        const c2 = { x: S.x - t2x * f2 * L, y: S.y - t2y * f2 * L };
-        let inside = true;
-        for (let i = 1; i < 56 && inside; i += 1) {
-          const t = i / 20, u = 1 - t;
-          const x = u * u * u * E.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * S.x;
-          const y = u * u * u * E.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * S.y;
-          if (x < minX || x > maxX || y < minY || y > maxY) inside = false;
-        }
-        if (!inside) continue;
-        const r = Math.min(joinRadius(E, c1, c2, S), joinRadius(S, c2, c1, E));
-        const score = r - 0.032 * (f1 + f2) * L;
-        if (!best || score > best.score) best = { score, r, h1: f1 * L, h2: f2 * L };
+      if (this.hoverRipple && !this.reduced) {
+        const stage = root.closest('.playground__stage') || root;
+        stage.addEventListener('pointermove', (event) => {
+          const rect = stage.getBoundingClientRect();
+          this.focusX = clamp((event.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+          this.hoverTime = performance.now();
+        }, { passive: true });
+        stage.addEventListener('pointerleave', () => {
+          this.hoverTime = -1e9;
+        }, { passive: true });
       }
-    }
-    if (!best) best = { score: 0, r: 0, h1: L * 0.4, h2: L * 0.4 };
-    return best;
-  }
 
-  function approachHitsObstacle(S, c1, c2, P, obstacles, edgeMin, maxX, docHeight, strokeHalf) {
-    for (let i = 1; i < 64; i++) {
-      const t = i / 64, u = 1 - t;
-      const x = u * u * u * S.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * P.x;
-      const y = u * u * u * S.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * P.y;
-      if (x < edgeMin || x > maxX || y > docHeight - strokeHalf - 1) return true;
-      for (let oi = 0; oi < obstacles.length; oi++) {
-        const o = obstacles[oi];
-        if (x > o.l - 1.5 && x < o.r + 1.5 && y > o.t - 1.5 && y < o.b + 1.5) return true;
-      }
-    }
-    return false;
-  }
-
-  function bestApproachHandles(S, t1x, t1y, P, t2x, t2y, obstacles, docHeight, edgeMin, maxX, strokeHalf) {
-    const L = Math.max(1, Math.hypot(P.x - S.x, P.y - S.y));
-    const minY = Math.min(S.y, P.y) - L * 0.25;
-    let best = null;
-    for (let f1 = 0.05; f1 <= 2.2; f1 += 0.06) {
-      for (let f2 = 0.05; f2 <= 1.8; f2 += 0.06) {
-        const c1 = { x: S.x + t1x * f1 * L, y: S.y + t1y * f1 * L };
-        const c2 = { x: P.x - t2x * f2 * L, y: P.y - t2y * f2 * L };
-        if (c1.x < edgeMin - 30 || c1.x > maxX + 30 || c2.x < edgeMin - 30 || c2.x > maxX + 30) continue;
-        if (c1.y > docHeight + 40 || c2.y > docHeight + 40 || c1.y < minY || c2.y < minY) continue;
-        if (approachHitsObstacle(S, c1, c2, P, obstacles, edgeMin, maxX, docHeight, strokeHalf)) continue;
-        const r = Math.min(joinRadius(S, c1, c2, P), joinRadius(P, c2, c1, S));
-        const score = r - 0.012 * (f1 + f2) * L;
-        if (!best || score > best.score) best = { score, r, h1: f1 * L, h2: f2 * L };
-      }
-    }
-    if (!best) best = { score: 0, r: 0, h1: clamp(L * 0.35, 24, 180), h2: clamp(L * 0.2, 20, 120) };
-    return best;
-  }
-
-  function buildPostRoutes() {
-    const w = view.w, h = view.h;
-    const sy = window.scrollY || window.pageYOffset || 0;
-    const docHeight = Math.max(window.innerHeight, document.documentElement.scrollHeight || window.innerHeight);
-    const maxScroll = Math.max(1, docHeight - h);
-    view.maxScroll = maxScroll;
-    view.compact = w < 760;
-    const compact = view.compact;
-    const firstChapterStyle = firstChapter ? window.getComputedStyle(firstChapter) : null;
-    const textLeft = firstChapterStyle ? parseFloat(firstChapterStyle.paddingLeft) || w * 0.05 : w * 0.05;
-    const padRight = firstChapterStyle ? parseFloat(firstChapterStyle.paddingRight) || w * 0.08 : w * 0.08;
-    const textRight = w - padRight;
-    const travelStroke = compact ? clamp(w * 0.016, 5.2, 6.2) : clamp(w * 0.0066, 7.5, 10);
-    view.travelStroke = travelStroke;
-    const sideClear = travelStroke * 0.5 + 6;
-    const vertClear = sideClear + (compact ? 15 : 18);
-    const edgeMin = travelStroke * 0.5 + 3;
-    const maxX = w - edgeMin;
-    const leftEdge = Math.max(edgeMin, textLeft - sideClear);
-    const rightEdge = Math.max(edgeMin, Math.min(maxX, textRight + sideClear));
-    const leftSpan = Math.max(6, leftEdge - edgeMin);
-    const rightSpan = Math.max(6, maxX - rightEdge);
-    const laneSlots = {
-      leftA: edgeMin + leftSpan * (compact ? 0.10 : 0.24),
-      leftB: edgeMin + leftSpan * (compact ? 0.42 : 0.56),
-      rightA: rightEdge + rightSpan * 0.45,
-      rightB: rightEdge + rightSpan * (compact ? 0.78 : 0.78)
-    };
-
-    const obstacles = [];
-    const obstacleSelector = '.site-header, .chapter__index, .chapter__title, .chapter__copy > p, .statement__quote, .site-footer .brand--footer, .site-footer__meta';
-    function revealShift(el) {
-      let shift = 0;
-      let node = el;
-      while (node && node !== document.documentElement) {
-        if (node.classList && node.classList.contains('reveal') && !node.classList.contains('is-visible')) {
-          const tr = window.getComputedStyle(node).transform;
-          if (tr && tr !== 'none') {
-            const m3 = tr.match(/matrix3d\(([^)]+)\)/);
-            const m2 = tr.match(/matrix\(([^)]+)\)/);
-            const parts = m3 ? m3[1].split(',') : m2 ? m2[1].split(',') : null;
-            if (parts) {
-              const f = parseFloat(m3 ? parts[13] : parts[5]);
-              if (Number.isFinite(f)) shift += f;
-            }
-          }
-        }
-        node = node.parentElement;
-      }
-      return shift;
-    }
-    document.querySelectorAll(obstacleSelector).forEach((el) => {
-      const cs = window.getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden') return;
-      const isInk = el.classList.contains('chapter__index') || el.classList.contains('chapter__title') || el.classList.contains('statement__quote');
-      let frags = [];
-      if (isInk) {
-        try {
-          const range = document.createRange();
-          range.selectNodeContents(el);
-          frags = Array.prototype.slice.call(range.getClientRects()).filter((r) => r.width >= 2 && r.height >= 2);
-        } catch (err) { frags = []; }
-      }
-      if (!frags.length) {
-        const r = el.getBoundingClientRect();
-        if (r.width >= 2 && r.height >= 2) frags.push(r);
-      }
-      const shift = revealShift(el);
-      const isFooterRow = el.matches('.site-footer .brand--footer, .site-footer__meta');
-      const padX = isFooterRow ? travelStroke * 0.5 + 5 : sideClear;
-      const padY = isFooterRow ? travelStroke * 0.5 + 4 : vertClear;
-      frags.forEach((r) => {
-        obstacles.push({
-          l: r.left - padX,
-          r: r.right + padX,
-          t: r.top + sy - shift - padY,
-          b: r.bottom + sy - shift + padY
-        });
-      });
-    });
-
-    // Footer wordmark: measured from the DOM placeholder so the full word fits
-    // inside the viewport. Shift by 4.9% so the ink itself is centered in the box.
-    const wordEl = document.querySelector('.site-footer__wordmark');
-    let word = null;
-    if (wordEl) {
-      const wr = wordEl.getBoundingClientRect();
-      if (wr.width > 4 && wr.height > 4) {
-        word = { x: wr.left + sy + wr.width * 0.049, y: wr.top + sy, w: wr.width, h: wr.height };
-      }
-    }
-    if (!word) {
-      const wordW = Math.min(w - 2 * Math.max(20, w * 0.05), compact ? w * 0.88 : 640);
-      const wordH = wordW / WORD_ASPECT;
-      word = { x: (w - wordW) * 0.5 + wordW * 0.049, y: docHeight - 28 - wordH, w: wordW, h: wordH };
-    }
-    view.word = word;
-    const wordStroke = Math.max(compact ? 5.4 : 8.5, word.h * 0.068);
-    view.wordStroke = wordStroke;
-
-    const cellOf = { fStem: 'f', fBar: 'f', l: 'l', e: 'e', x1: 'x', x2: 'x' };
-    const midOff = compact ? 10 : 18;
-    const minMidW = 2.2 * travelStroke + 60;
-    const cx = w * 0.5;
-    const openL = compact ? w * 0.37 : cx - midOff;
-    const openR = compact ? w * 0.63 : cx + midOff;
-
-    function freeIntervalsAt(y) {
-      const spans = [];
-      for (let i = 0; i < obstacles.length; i += 1) {
-        const o = obstacles[i];
-        if (y > o.t && y < o.b && o.r > edgeMin && o.l < maxX) {
-          spans.push([Math.max(edgeMin, o.l), Math.min(maxX, o.r)]);
-        }
-      }
-      spans.sort((a, b) => a[0] - b[0]);
-      const merged = [];
-      for (const s of spans) {
-        if (s[1] <= s[0]) continue;
-        const last = merged[merged.length - 1];
-        if (last && s[0] <= last[1] + 0.01) { if (s[1] > last[1]) last[1] = s[1]; }
-        else merged.push(s);
-      }
-      const free = [];
-      let cur = edgeMin;
-      for (const s of merged) {
-        if (s[0] > cur + 0.5) free.push([cur, s[0]]);
-        cur = Math.max(cur, s[1]);
-      }
-      if (cur < maxX - 0.5) free.push([cur, maxX]);
-      return free;
-    }
-
-    function classifyRow(y) {
-      const ints = freeIntervalsAt(y);
-      let centerInt = null;
-      for (const iv of ints) {
-        if (cx >= iv[0] - 0.01 && cx <= iv[1] + 0.01) { centerInt = iv; break; }
-      }
-      let type = 'blocked', gap = null;
-      if (centerInt) {
-        const wd = centerInt[1] - centerInt[0];
-        const fitPad = compact ? 20 : 14;
-        const laneFit = openL >= centerInt[0] + fitPad && openR <= centerInt[1] - fitPad;
-        if (wd >= w * 0.5 && laneFit) type = 'open';
-        else if (wd >= minMidW && laneFit) { type = 'gap'; gap = centerInt; }
-      } else {
-        let best = null;
-        for (const iv of ints) {
-          const wd = iv[1] - iv[0];
-          const mid = (iv[0] + iv[1]) * 0.5;
-          if (iv[0] > edgeMin + 1 && iv[1] < maxX - 1 && wd >= minMidW && wd <= w * 0.46 && mid > w * 0.2 && mid < w * 0.8) {
-            const dist = Math.abs(mid - cx);
-            if (!best || dist < best.dist) best = { iv, dist };
-          }
-        }
-        if (best) { type = 'gap'; gap = best.iv; }
-      }
-      let leftR = null, rightL = null;
-      if (type === 'blocked') {
-        for (const iv of ints) {
-          if (iv[1] <= cx + 0.01) leftR = iv[1];
-          else if (iv[0] >= cx - 0.01) { rightL = iv[0]; break; }
-        }
-      }
-      return { type, gap, leftR, rightL, centerInt, ints };
-    }
-
-    const big = { x: view.bigCx, y: view.bigCy, s: view.bigSize / ICON_VIEW };
-    const iconNodes = 20;
-    const targetCount = 36;
-
-    postSnakes.forEach((snake) => {
-      // On phones the right-hand lanes sit close together, so swap the two
-      // right-side landings to keep their joins from weaving.
-      const routeKind = compact && snake.lane === 'midR' ? 'x1' : compact && snake.lane === 'rightA' ? 'fStem' : snake.kind;
-      const cell = WORD_CELLS[cellOf[routeKind]];
-      const pathEl = pathEls[snake.pathIndex];
-      const pathLen = iconLengths[snake.pathIndex];
-      const iconFrom = snake.from * pathLen;
-      const iconTo = snake.to * pathLen;
-      const iconPoint = (t) => {
-        const ip = pathEl.getPointAtLength(lerp(iconFrom, iconTo, clamp(t, 0, 1)));
-        return { x: big.x + (ip.x - ICON_CENTER) * big.s, y: big.y + (ip.y - ICON_CENTER) * big.s };
-      };
-      const E = iconPoint(1), Eprev = iconPoint(1 - 1 / iconNodes);
-      const cellX = word.x + cell[0] * word.w;
-      const cellW = cell[1] * word.w;
-      const target = sampleWordShape(routeKind, targetCount, cellX, cellW, word);
-      const firstLocalY = WORD_BEZIERS[routeKind][0][0][1];
-      const startFinalY = word.y + firstLocalY * word.h;
-      const qLS = clamp((startFinalY - h * 0.86) / maxScroll, 0.83, 0.95);
-      const qIE = clamp(0.045 + snake.delay * 0.3, 0.045, 0.075);
-      const targetQhStart = qIE + (1 - qIE) * qLS;
-      let startVx = target[1].x - target[0].x, startVy = target[1].y - target[0].y;
-      const startVl = Math.max(1e-4, Math.hypot(startVx, startVy));
-      startVx /= startVl; startVy /= startVl;
-      const bandY = (q) => q * maxScroll + h * (0.61 + snake.yAmp * Math.sin(TAU * (snake.yFreq * q + snake.yPhase)));
-      const minGap = h * (compact ? 0.21 : 0.26);
-      let qStart = 0.012 + snake.delay * 0.22;
-      for (let iter = 0; iter < 60; iter++) {
-        if (bandY(qStart) - E.y >= minGap || qStart > 0.26) break;
-        qStart += 0.004;
-      }
-      const qApp = Math.max(qStart + 0.25, qLS - (compact ? 0.042 : 0.036));
-
-      // 1. Plan the travel lane in 96 precomputed rows from the measured gaps.
-      const rows = [];
-      for (let i = 0; i <= POST_ROWS; i += 1) {
-        const q = lerp(qStart, qApp, i / POST_ROWS);
-        rows.push({ q, y: bandY(q), info: classifyRow(bandY(q)) });
-      }
-      const slot = snake.lane;
-      const guide = new Float32Array(rows.length);
-      const ampRow = new Float32Array(rows.length);
-      const isMid = slot === 'midL' || slot === 'midR';
-      let baseAmp;
-      if (isMid) {
-        const isLeftMid = slot === 'midL';
-        baseAmp = compact ? (isLeftMid ? 3.4 : 3.8) : 9.5;
-        const runs = [];
-        let ri = 0;
-        while (ri < rows.length) {
-          if (rows[ri].info.type !== 'blocked') { ri += 1; continue; }
-          let rj = ri;
-          while (rj + 1 < rows.length && rows[rj + 1].info.type === 'blocked') rj += 1;
-          const last = runs[runs.length - 1];
-          if (last && rows[ri].y - rows[last[1]].y <= (compact ? 78 : 72) && ri - last[1] <= 6) last[1] = rj;
-          else runs.push([ri, rj]);
-          ri = rj + 1;
-        }
-        const runOf = new Int16Array(rows.length).fill(-1);
-        runs.forEach((run, id) => {
-          for (let k = run[0]; k <= run[1]; k += 1) runOf[k] = id;
-          let minLeftR = maxX, maxRightL = edgeMin;
-          for (let k = run[0]; k <= run[1]; k += 1) {
-            const inf = rows[k].info;
-            if (inf.type === 'blocked') {
-              if (inf.leftR !== null) minLeftR = Math.min(minLeftR, inf.leftR);
-              if (inf.rightL !== null) maxRightL = Math.max(maxRightL, inf.rightL);
-            }
-          }
-          run.minLeftR = minLeftR;
-          run.maxRightL = maxRightL;
-          run.fallbackL = minLeftR < maxX - 1
-            ? clamp(laneSlots.leftB + (compact ? 0.5 : 0.85) * (minLeftR - laneSlots.leftB), edgeMin, maxX)
-            : laneSlots.leftB;
-          run.fallbackR = maxRightL > edgeMin + 1
-            ? clamp(laneSlots.rightA - 0.85 * (laneSlots.rightA - maxRightL), edgeMin, maxX)
-            : laneSlots.rightA;
-        });
-        const targets = new Float32Array(rows.length);
-        const low = new Float32Array(rows.length);
-        const high = new Float32Array(rows.length);
-        const pinned = new Uint8Array(rows.length);
-        for (let i = 0; i < rows.length; i += 1) {
-          const inf = rows[i].info;
-          const runId = runOf[i];
-          if (runId >= 0) {
-            const run = runs[runId];
-            const x = isLeftMid ? run.fallbackL : run.fallbackR;
-            targets[i] = low[i] = high[i] = x;
-            pinned[i] = 1;
-            if (isLeftMid) {
-              const roomEdge = run.minLeftR - x - 3;
-              const roomNeighbor = x - laneSlots.leftB - travelStroke * 1.05 - (compact ? 2.8 : 6.5);
-              ampRow[i] = clamp(Math.min(roomEdge, roomNeighbor) * 0.8, 0, baseAmp);
-            } else {
-              const roomEdge = x - run.maxRightL - 3;
-              const roomNeighbor = laneSlots.rightA - x - travelStroke * 1.05 - (compact ? 4.2 : 8.5);
-              ampRow[i] = clamp(Math.min(roomEdge, roomNeighbor) * 0.8, 0, baseAmp);
-            }
-          } else if (inf.type === 'gap' && inf.gap) {
-            const iv = inf.gap;
-            const inset = Math.min((iv[1] - iv[0]) * 0.22, travelStroke * 1.5 + 6);
-            const useL = iv[0] + inset, useR = iv[1] - inset;
-            const minSpace = Math.min(useR - useL, 2 * travelStroke + 14);
-            let gl = clamp(openL, useL, useR);
-            let gr = clamp(openR, useL, useR);
-            if (gr - gl < minSpace) {
-              const m = clamp((iv[0] + iv[1]) * 0.5, useL + minSpace * 0.5, useR - minSpace * 0.5);
-              gl = m - minSpace * 0.5; gr = m + minSpace * 0.5;
-            }
-            const x = isLeftMid ? gl : gr;
-            targets[i] = low[i] = high[i] = x;
-            pinned[i] = 1;
-            ampRow[i] = clamp(((gr - gl) * 0.5 - travelStroke * 0.55 - 2) * 0.8, 0, baseAmp);
-          } else {
-            targets[i] = isLeftMid ? openL : openR;
-            const iv = inf.centerInt || [edgeMin, maxX];
-            low[i] = iv[0];
-            high[i] = iv[1];
-            ampRow[i] = baseAmp;
-          }
-        }
-        // Open rows ease from one fixed slot through the centre and back again.
-        // Quintic easing keeps the bends round even when a band is short.
-        const xg = new Float32Array(targets.length);
-        const ease5 = (v) => { const c = clamp(v, 0, 1); return c * c * c * (c * (c * 6 - 15) + 10); };
-        xg.set(targets);
-        let oi = 0;
-        while (oi < targets.length) {
-          if (pinned[oi]) { oi += 1; continue; }
-          const a = oi;
-          while (oi < targets.length && !pinned[oi]) oi += 1;
-          const b = oi - 1;
-          const openVal = targets[a];
-          const leftVal = a > 0 ? targets[a - 1] : openVal;
-          const rightVal = b < targets.length - 1 ? targets[b + 1] : openVal;
-          const len = b - a + 1;
-          const leftMoving = Math.abs(leftVal - openVal) > 0.5;
-          const rightMoving = Math.abs(rightVal - openVal) > 0.5;
-          for (let k = a; k <= b; k += 1) {
-            let v = openVal;
-            if (leftMoving && !rightMoving) {
-              v = lerp(leftVal, openVal, ease5((k - a + 1) / len));
-            } else if (!leftMoving && rightMoving) {
-              v = lerp(openVal, rightVal, ease5((k - a + 1) / len));
-            } else if (leftMoving && rightMoving) {
-              const leftLen = Math.max(1, Math.ceil(len / 2));
-              const rightLen = Math.max(1, len - leftLen);
-              if (k - a < leftLen) {
-                const u = leftLen <= 1 ? 0.5 : (k - a) / leftLen;
-                v = lerp(leftVal, openVal, ease5(u));
-              } else {
-                const p = rightLen <= 1 ? 0.5 : (k - (a + leftLen) + 1) / rightLen;
-                v = lerp(openVal, rightVal, ease5(p));
-              }
-            }
-            xg[k] = clamp(v, low[k], high[k]);
-          }
-        }
-        guide.set(xg);
-        // Taper the coil wave smoothly on both sides of each fixed/open boundary.
-        const taperAcross = (boundary) => {
-          for (let d = 0; d <= 2; d += 1) {
-            const factor = d === 0 ? 0.2 : d === 1 ? 0.55 : 0.85;
-            const l = boundary - d, r = boundary + 1 + d;
-            if (l >= 0) ampRow[l] *= factor;
-            if (r < rows.length) ampRow[r] *= factor;
+      if (this.reduced) {
+        const paint = () => {
+          if (this.refresh()) {
+            this.root.classList.add('is-ascii');
+            this.draw(0, true);
           }
         };
-        let fi = 0;
-        while (fi < rows.length) {
-          if (pinned[fi]) { fi += 1; continue; }
-          const fa = fi;
-          while (fi < rows.length && !pinned[fi]) fi += 1;
-          const fb = fi - 1;
-          if (fa > 0) taperAcross(fa - 1);
-          if (fb < rows.length - 1) taperAcross(fb);
-        }
-      } else {
-        const s = laneSlots[slot];
-        guide.fill(s);
-        baseAmp = compact ? (slot === 'leftA' || slot === 'leftB' ? 2.4 : 4.0) : (slot === 'leftA' || slot === 'leftB' ? 7.5 : 10.5);
-      }
-      const waveWindow = (q) => smoothstep(qStart, qStart + 0.055, q) * (1 - smoothstep(qApp - 0.07, qApp, q));
-      const fx = new Float32Array(rows.length);
-      for (let i = 0; i < rows.length; i += 1) {
-        const q = rows[i].q;
-        const amp = isMid ? ampRow[i] : baseAmp;
-        fx[i] = guide[i] + amp * Math.sin(TAU * (snake.coilFreq * q + snake.coilPhase)) * waveWindow(q);
-      }
-      const rowSpan = qApp - qStart;
-      function travelX(q) {
-        const t = clamp((q - qStart) / rowSpan, 0, 1) * POST_ROWS;
-        const i = Math.min(POST_ROWS - 1, Math.floor(t));
-        const f = t - i;
-        const p0 = fx[Math.max(0, i - 1)], p1 = fx[i], p2 = fx[i + 1], p3 = fx[Math.min(POST_ROWS, i + 2)];
-        return 0.5 * (2 * p1 + (p2 - p0) * f + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f * f + (-p0 + 3 * p1 - 3 * p2 + p3) * f * f * f);
-      }
-      const S0 = { x: travelX(qStart), y: bandY(qStart) };
-      const SLast = { x: travelX(qApp), y: bandY(qApp) };
-      const eps = 0.002;
-      let t0x = S0.x - travelX(qStart - eps), t0y = S0.y - bandY(qStart - eps);
-      let t0l = Math.max(1e-4, Math.hypot(t0x, t0y)); t0x /= t0l; t0y /= t0l;
-      let t1x = travelX(qApp) - travelX(qApp - eps), t1y = SLast.y - bandY(qApp - eps);
-      let t1l = Math.max(1e-4, Math.hypot(t1x, t1y)); t1x /= t1l; t1y /= t1l;
-
-      // 2. Short join: leave the icon on its own tangent, ease into the lane.
-      let itx = E.x - Eprev.x, ity = E.y - Eprev.y;
-      const il = Math.max(1e-4, Math.hypot(itx, ity));
-      itx /= il; ity /= il;
-      const jt = bestJoinHandles(E, itx, ity, S0, t0x, t0y, w, edgeMin, docHeight);
-      const jc1 = { x: E.x + itx * jt.h1, y: E.y + ity * jt.h1 };
-      const jc2 = { x: S0.x - t0x * jt.h2, y: S0.y - t0y * jt.h2 };
-
-      // 3. Encounter-free approach into the first point of the letter stroke.
-      const p0 = target[0];
-      const ap = bestApproachHandles(SLast, t1x, t1y, p0, startVx, startVy, obstacles, docHeight, edgeMin, maxX, wordStroke * 0.5);
-      const ac1 = { x: SLast.x + t1x * ap.h1, y: SLast.y + t1y * ap.h1 };
-      const ac2 = { x: p0.x - startVx * ap.h2, y: p0.y - startVy * ap.h2 };
-
-      // 4. One dense C1 route, sampled once here. It is never evaluated per frame.
-      const qS0h = qIE + (1 - qIE) * qStart;
-      const qAppH = qIE + (1 - qIE) * qApp;
-      const routeX = new Float32Array(ROUTE_RES + 1), routeY = new Float32Array(ROUTE_RES + 1);
-      for (let r = 0; r <= ROUTE_RES; r += 1) {
-        const qh = r / ROUTE_RES;
-        let x, y;
-        if (qh <= qIE) {
-          const p = iconPoint(qh / qIE); x = p.x; y = p.y;
-        } else if (qh <= qS0h) {
-          const t = (qh - qIE) / Math.max(1e-6, qS0h - qIE), u = 1 - t;
-          x = u * u * u * E.x + 3 * u * u * t * jc1.x + 3 * u * t * t * jc2.x + t * t * t * S0.x;
-          y = u * u * u * E.y + 3 * u * u * t * jc1.y + 3 * u * t * t * jc2.y + t * t * t * S0.y;
-        } else if (qh <= qAppH) {
-          const q = clamp((qh - qIE) / (1 - qIE), qStart, qApp);
-          x = travelX(q); y = bandY(q);
-        } else if (qh <= targetQhStart) {
-          const t = (qh - qAppH) / Math.max(1e-6, targetQhStart - qAppH), u = 1 - t;
-          x = u * u * u * SLast.x + 3 * u * u * t * ac1.x + 3 * u * t * t * ac2.x + t * t * t * p0.x;
-          y = u * u * u * SLast.y + 3 * u * u * t * ac1.y + 3 * u * t * t * ac2.y + t * t * t * p0.y;
+        if (document.fonts && document.fonts.ready) {
+          document.fonts.ready.then(paint).catch(() => paint());
         } else {
-          const u = clamp((qh - targetQhStart) / Math.max(1e-6, 1 - targetQhStart), 0, 1);
-          const p = evalWordShape(routeKind, u, cellX, cellW, word);
-          x = p.x; y = p.y;
+          paint();
         }
-        routeX[r] = x; routeY[r] = y;
-      }
-      const routeCum = new Float32Array(ROUTE_RES + 1);
-      for (let r = 1; r <= ROUTE_RES; r += 1) {
-        routeCum[r] = routeCum[r - 1] + Math.hypot(routeX[r] - routeX[r - 1], routeY[r] - routeY[r - 1]);
-      }
-      snake.qIE = qIE;
-      snake.qLS = qLS;
-      snake.qhLS = targetQhStart;
-      snake.qApp = qApp;
-      snake.qStart = qStart;
-      snake.routeX = routeX;
-      snake.routeY = routeY;
-      snake.routeCum = routeCum;
-      snake.target = target;
-    });
-    precomputePostFrames();
-  }
-
-  function precomputePostFrames() {
-    postSnakes.forEach((snake, index) => {
-      const total = (POST_FRAMES + 1) * POST_SAMPLES;
-      const px = new Float32Array(total), py = new Float32Array(total);
-      const alpha = new Float32Array(POST_FRAMES + 1), width = new Float32Array(POST_FRAMES + 1);
-      const rr = new Float32Array(POST_FRAMES + 1), gg = new Float32Array(POST_FRAMES + 1), bb = new Float32Array(POST_FRAMES + 1);
-      const shadowA = new Float32Array(POST_FRAMES + 1), shadowB = new Float32Array(POST_FRAMES + 1);
-      for (let f = 0; f <= POST_FRAMES; f += 1) {
-        const u = f / POST_FRAMES;
-        const range = postBodyRange(snake, u);
-        const lit = smoothstep(snake.qLS - 0.12, snake.qLS - 0.01, u);
-        const settle = smoothstep(snake.qLS - 0.09, snake.qLS + 0.01, u);
-        const shimmer = 1 + 0.012 * Math.sin(u * 30 + index * 1.9) * (1 - settle);
-        alpha[f] = range.headQh - range.tailQh < 0.0006 ? 0 : lerp(0.95, 1, lit);
-        width[f] = lerp(view.travelStroke, view.wordStroke, settle) * shimmer;
-        rr[f] = lerp(TRAVEL_RGB[0], ACCENT_RGB[0], lit);
-        gg[f] = lerp(TRAVEL_RGB[1], ACCENT_RGB[1], lit);
-        bb[f] = lerp(TRAVEL_RGB[2], ACCENT_RGB[2], lit);
-        shadowA[f] = 0.03 + 0.2 * lit;
-        shadowB[f] = Math.max(5, view.bigSize * 0.05) * (0.28 + 0.72 * lit);
-        if (alpha[f] <= 0) continue;
-        const s0 = postCumAt(snake, range.tailQh), s1 = postCumAt(snake, range.headQh);
-        const off = f * POST_SAMPLES;
-        for (let j = 0; j < POST_SAMPLES; j += 1) {
-          postRouteArc(snake, lerp(s0, s1, j / (POST_SAMPLES - 1)), scratchPoint);
-          px[off + j] = scratchPoint.x;
-          py[off + j] = scratchPoint.y;
-        }
-      }
-      snake.frames = { x: px, y: py, alpha, width, rr, gg, bb, shadowA, shadowB };
-    });
-  }
-
-  function postBodyRange(snake, q) {
-    const u = clamp(q, 0, 1);
-    const headQh = snake.qIE + (1 - snake.qIE) * u;
-    const tailQh = snake.qhLS * Math.pow(u, 1.35);
-    return { headQh: Math.max(headQh, tailQh), tailQh };
-  }
-
-  function postCumAt(snake, qh) {
-    const p = clamp(qh, 0, 1) * ROUTE_RES;
-    const i = Math.min(ROUTE_RES - 1, Math.floor(p));
-    return lerp(snake.routeCum[i], snake.routeCum[i + 1], p - i);
-  }
-
-  function postRouteArc(snake, s, out) {
-    const cum = snake.routeCum;
-    if (s <= 0) { out.x = snake.routeX[0]; out.y = snake.routeY[0]; return out; }
-    if (s >= cum[ROUTE_RES]) { out.x = snake.routeX[ROUTE_RES]; out.y = snake.routeY[ROUTE_RES]; return out; }
-    let lo = 0, hi = ROUTE_RES;
-    while (hi - lo > 1) {
-      const mid = (lo + hi) >> 1;
-      if (cum[mid] <= s) lo = mid; else hi = mid;
-    }
-    const span = Math.max(1e-5, cum[hi] - cum[lo]);
-    const f = (s - cum[lo]) / span;
-    out.x = lerp(snake.routeX[lo], snake.routeX[hi], f);
-    out.y = lerp(snake.routeY[lo], snake.routeY[hi], f);
-    return out;
-  }
-
-  function lockScroll(lock) {
-    document.documentElement.classList.toggle('intro-lock', Boolean(lock) && !reduced);
-  }
-
-  /* ---------- Drawing ---------- */
-
-  function currentIcon(now) {
-    let bounce = 0;
-    if (snap && introTarget >= 1) {
-      const t = Math.max(0, (now - snap.start) / 1000);
-      bounce = 0.05 * Math.exp(-t * 7.5) * Math.sin(t * 27);
-    }
-
-    return { cx: view.bigCx, cy: view.bigCy, size: view.bigSize * (1 + bounce), bounce };
-  }
-
-  function drawExactIcon(icon) {
-    ctx.save();
-    ctx.translate(icon.cx, icon.cy);
-    ctx.scale(icon.size / ICON_VIEW, icon.size / ICON_VIEW);
-    ctx.translate(-ICON_VIEW * 0.5, -ICON_VIEW * 0.5);
-    ctx.lineWidth = RIBBON_WIDTH_UNITS;
-    ctx.strokeStyle = RIBBON_COLOR;
-    iconPaths.forEach((path) => ctx.stroke(path));
-    ctx.restore();
-  }
-
-  function strokeSmoothPath(xs, ys, count) {
-    ctx.beginPath();
-    ctx.moveTo(xs[0], ys[0]);
-    for (let j = 0; j < count - 1; j += 1) {
-      const i0 = Math.max(0, j - 1);
-      const i1 = j;
-      const i2 = j + 1;
-      const i3 = Math.min(count - 1, j + 2);
-      const x1 = xs[i1];
-      const y1 = ys[i1];
-      const x2 = xs[i2];
-      const y2 = ys[i2];
-      const cp1x = x1 + (x2 - xs[i0]) / 6;
-      const cp1y = y1 + (y2 - ys[i0]) / 6;
-      const cp2x = x2 - (xs[i3] - x1) / 6;
-      const cp2y = y2 - (ys[i3] - y1) / 6;
-      ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x2, y2);
-    }
-    ctx.stroke();
-  }
-
-  function drawWordExact(alpha, sy) {
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.lineWidth = view.wordStroke;
-    ctx.strokeStyle = RIBBON_COLOR;
-    ctx.shadowColor = 'rgba(245, 234, 219, 0.22)';
-    ctx.shadowBlur = Math.max(6, view.bigSize * 0.05);
-    for (let i = 0; i < postSnakes.length; i += 1) {
-      const target = postSnakes[i].target;
-      if (!target) continue;
-      const count = target.length;
-      const xs = postX;
-      const ys = postY;
-      for (let j = 0; j < count; j += 1) {
-        xs[j] = target[j].x;
-        ys[j] = target[j].y - sy;
-      }
-      strokeSmoothPath(xs, ys, count);
-    }
-    ctx.restore();
-  }
-
-  function drawPostSnakes(q, sy) {
-    // Per frame: blend two frames that were built once in precomputePostFrames().
-    const u = clamp(q, 0, 1);
-    const fp = u * POST_FRAMES;
-    const f0 = Math.min(POST_FRAMES - 1, Math.floor(fp));
-    const t = fp - f0;
-    const f1 = f0 + 1;
-    const o0 = f0 * POST_SAMPLES;
-    const o1 = f1 * POST_SAMPLES;
-    ctx.save();
-    for (let i = 0; i < postSnakes.length; i += 1) {
-      const sn = postSnakes[i];
-      const fr = sn.frames;
-      if (!fr) continue;
-      const a = lerp(fr.alpha[f0], fr.alpha[f1], t);
-      if (a <= 0.001) continue;
-      ctx.globalAlpha = a;
-      ctx.lineWidth = lerp(fr.width[f0], fr.width[f1], t);
-      const r = Math.round(lerp(fr.rr[f0], fr.rr[f1], t));
-      const g = Math.round(lerp(fr.gg[f0], fr.gg[f1], t));
-      const b = Math.round(lerp(fr.bb[f0], fr.bb[f1], t));
-      ctx.strokeStyle = `rgb(${r}, ${g}, ${b})`;
-      const sa = lerp(fr.shadowA[f0], fr.shadowA[f1], t);
-      ctx.shadowColor = `rgba(245, 234, 219, ${sa.toFixed(3)})`;
-      ctx.shadowBlur = lerp(fr.shadowB[f0], fr.shadowB[f1], t);
-      for (let j = 0; j < POST_SAMPLES; j += 1) {
-        postX[j] = lerp(fr.x[o0 + j], fr.x[o1 + j], t);
-        postY[j] = lerp(fr.y[o0 + j], fr.y[o1 + j], t) - sy;
-      }
-      strokeSmoothPath(postX, postY, POST_SAMPLES);
-    }
-    ctx.restore();
-  }
-
-  function roundedRectPath(x, y, w, h, r) {
-    const rr = Math.min(r, w * 0.5, h * 0.5);
-    ctx.beginPath();
-    ctx.moveTo(x + rr, y);
-    ctx.arcTo(x + w, y, x + w, y + h, rr);
-    ctx.arcTo(x + w, y + h, x, y + h, rr);
-    ctx.arcTo(x, y + h, x, y, rr);
-    ctx.arcTo(x, y, x + w, y, rr);
-    ctx.closePath();
-  }
-
-  function drawCornerMark(alpha) {
-    const a = clamp(alpha, 0, 1);
-    if (a <= 0.002) return;
-    const compact = view.compact;
-    const size = compact ? 34 : 40;
-    const pad = compact ? 7 : 8;
-    const box = size + pad * 2;
-    const gap = compact ? 12 : 24;
-    const top = compact ? 14 : 22;
-    const cx = view.w - gap - box * 0.5;
-    const cy = top + box * 0.5;
-    ctx.save();
-    ctx.globalAlpha = a;
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
-    ctx.shadowBlur = 16;
-    ctx.shadowOffsetY = 3;
-    ctx.fillStyle = 'rgba(8, 8, 9, 0.93)';
-    roundedRectPath(cx - box * 0.5, cy - box * 0.5, box, box, box * 0.29);
-    ctx.fill();
-    ctx.shadowColor = 'transparent';
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(245, 234, 219, 0.2)';
-    roundedRectPath(cx - box * 0.5 + 0.5, cy - box * 0.5 + 0.5, box - 1, box - 1, box * 0.29 - 0.5);
-    ctx.stroke();
-    const iconSize = size * 0.62;
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(iconSize / ICON_VIEW, iconSize / ICON_VIEW);
-    ctx.translate(-ICON_VIEW * 0.5, -ICON_VIEW * 0.5);
-    ctx.lineWidth = 1.75;
-    ctx.strokeStyle = RIBBON_COLOR;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.shadowColor = RIBBON_GLOW;
-    ctx.shadowBlur = 8;
-    iconPaths.forEach((path) => ctx.stroke(path));
-    ctx.restore();
-    ctx.restore();
-  }
-
-  function drawRibbons(p) {
-    const scale = view.bigSize / ICON_VIEW;
-    const strokeWidth = Math.max(2, RIBBON_WIDTH_UNITS * scale);
-
-    ctx.lineWidth = strokeWidth;
-    ctx.strokeStyle = RIBBON_COLOR;
-
-    for (let index = 0; index < ribbons.length; index += 1) {
-      const ribbon = ribbons[index];
-      const route = ribbon.route;
-      if (!route) continue;
-
-      const raw = clamp((p - ribbon.startDelay) / (1 - ribbon.startDelay), 0, 1);
-      if (raw <= 0.0005) continue;
-
-      // The head runs along the route. The body is the same length as the
-      // target path and follows behind the head, so it settles on the icon.
-      const headS = raw * route.length;
-      const tailS = Math.max(0, headS - route.target);
-      if (headS - tailS < 1) continue;
-
-      for (let j = 0; j < SNAKE_SAMPLES; j += 1) {
-        const s = lerp(tailS, headS, j / (SNAKE_SAMPLES - 1));
-        routePoint(route, s, scratchPoint);
-        snakeX[j] = scratchPoint.x;
-        snakeY[j] = scratchPoint.y;
-      }
-
-      ctx.beginPath();
-      ctx.moveTo(snakeX[0], snakeY[0]);
-
-      for (let j = 0; j < SNAKE_SAMPLES - 1; j += 1) {
-        const i0 = Math.max(0, j - 1);
-        const i1 = j;
-        const i2 = j + 1;
-        const i3 = Math.min(SNAKE_SAMPLES - 1, j + 2);
-        const x1 = snakeX[i1];
-        const y1 = snakeY[i1];
-        const x2 = snakeX[i2];
-        const y2 = snakeY[i2];
-        const cp1x = x1 + (x2 - snakeX[i0]) / 6;
-        const cp1y = y1 + (y2 - snakeY[i0]) / 6;
-        const cp2x = x2 - (snakeX[i3] - x1) / 6;
-        const cp2y = y2 - (snakeY[i3] - y1) / 6;
-        ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x2, y2);
-      }
-
-      ctx.stroke();
-    }
-  }
-
-  function draw(now) {
-    ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
-    ctx.clearRect(0, 0, view.w, view.h);
-
-    const sy = window.scrollY || window.pageYOffset || 0;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.shadowColor = RIBBON_GLOW;
-    ctx.shadowBlur = Math.max(7, view.bigSize * 0.05);
-
-    if (reduced) {
-      const iconY = view.bigCy - sy;
-      if (iconY + view.bigSize * 0.7 > -40 && iconY - view.bigSize * 0.7 < view.h + 40) {
-        drawExactIcon({ cx: view.bigCx, cy: iconY, size: view.bigSize });
-      }
-      const word = view.word;
-      if (word.w > 0 && word.y - sy < view.h + 30 && word.y + word.h - sy > -30) {
-        drawWordExact(1, sy);
-      }
-      ctx.shadowBlur = 0;
-      ctx.shadowColor = 'transparent';
-      ctx.globalAlpha = 1;
-      drawCornerMark(smoothstep(14, 130, sy));
-      return;
-    }
-
-    if (!released) {
-      const p = introProgress;
-      if (p <= 0.0005) {
-        ctx.shadowBlur = 0;
-        ctx.shadowColor = 'transparent';
+        window.addEventListener('resize', debounce(paint, 160));
         return;
       }
-      const icon = currentIcon(now);
-      if (p >= SNAP_THRESHOLD) drawExactIcon(icon);
-      else drawRibbons(p);
-      ctx.shadowBlur = 0;
-      ctx.shadowColor = 'transparent';
-      return;
+
+      this.observe();
+
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(() => {
+          if (this.settled) return;
+          if (!this.visible && !this.activated) return;
+          if (this.refresh() && this.playing) this.draw(performance.now());
+        }).catch(() => {});
+      }
+
+      window.addEventListener('resize', debounce(() => {
+        if (this.settled) return;
+        if (this.refresh() && this.playing) this.draw(performance.now());
+      }, 160));
     }
 
-    ctx.globalAlpha = 1;
-    if (flowProgress <= 0.0005) {
-      drawExactIcon({ cx: view.bigCx, cy: view.bigCy - sy, size: view.bigSize });
-    } else {
-      drawPostSnakes(flowProgress, sy);
+    observe() {
+      if (!('IntersectionObserver' in window)) {
+        this.visible = true;
+        this.start();
+        return;
+      }
+      this.io = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          this.visible = entry.isIntersecting;
+          if (this.visible && !this.settled) {
+            this.start();
+          } else if (!this.visible && this.playing) {
+            this.pause();
+          }
+        });
+      }, { threshold: 0.01 });
+      this.io.observe(this.root);
     }
 
-    ctx.shadowBlur = 0;
-    ctx.shadowColor = 'transparent';
-    ctx.shadowOffsetY = 0;
-    ctx.globalAlpha = 1;
-    drawCornerMark(smoothstep(0.003, 0.045, flowProgress));
-  }
-
-  /* ---------- DOM state ---------- */
-
-  function updateDom(now) {
-    const p = reduced ? 1 : introProgress;
-    const copy = reduced ? 1 : smoothstep(0.72, 0.985, p);
-    const cue = reduced ? 0 : 1 - smoothstep(0.01, 0.14, p);
-    const eyebrow = reduced ? 1 : 1 - smoothstep(0.02, 0.2, p);
-
-    const scrollFade = reduced ? 1 : released ? 1 - smoothstep(0.006, 0.055, flowProgress) : 1;
-
-    hero.style.setProperty('--copy-opacity', copy.toFixed(3));
-    hero.style.setProperty('--copy-shift', `${((1 - copy) * 30).toFixed(2)}px`);
-    hero.style.setProperty('--cue-opacity', cue.toFixed(3));
-    hero.style.setProperty('--eyebrow-opacity', eyebrow.toFixed(3));
-    hero.style.setProperty('--scroll-fade', scrollFade.toFixed(3));
-    hero.style.setProperty('--intro', p.toFixed(3));
-
-    const showCue = cue > 0.04 && !reduced;
-    introCue.style.pointerEvents = showCue ? 'auto' : 'none';
-    introCue.tabIndex = showCue ? 0 : -1;
-  }
-
-  /* ---------- Intro + scroll lock ---------- */
-
-  function wake() {
-    lastFrame = performance.now();
-    requestTick();
-  }
-
-  function applyIntroInput(delta) {
-    if (reduced || !delta) return;
-    if (autoPlay) autoPlay = null;
-    if (snap) {
-      if (delta > 0) return;
-      snap = null;
-    }
-    introTarget = clamp(introTarget + delta, 0, 1);
-    wake();
-  }
-
-  function beginReverse() {
-    if (reduced) return;
-    released = false;
-    snap = null;
-    autoPlay = null;
-    flowTarget = 0;
-    flowProgress = 0;
-    flowVel = 0;
-    lockScroll(true);
-    wake();
-  }
-
-  function normalizeWheel(event) {
-    let dy = event.deltaY;
-    if (event.deltaMode === 1) dy *= 16;
-    else if (event.deltaMode === 2) dy *= window.innerHeight;
-    return dy;
-  }
-
-  function onWheel(event) {
-    if (reduced) return;
-    const dy = normalizeWheel(event);
-
-    if (!released) {
-      event.preventDefault();
-      applyIntroInput(dy * WHEEL_SENSITIVITY);
-      return;
+    start() {
+      if (this.reduced || this.settled) return;
+      if (!this.ready && !this.refresh()) return;
+      if (!this.activated) {
+        this.activated = true;
+        this.elapsed = 0;
+        this.lastSwitch = performance.now() + this.interval;
+      }
+      this.root.classList.add('is-ascii');
+      if (!this.playing) {
+        this.playing = true;
+        this.lastFrame = 0;
+        cancelAnimationFrame(this.raf);
+        this.raf = requestAnimationFrame((now) => this.loop(now));
+      }
     }
 
-    const scrollY = window.scrollY || window.pageYOffset || 0;
-    if (scrollY <= 0.5 && dy < 0) {
-      event.preventDefault();
-      beginReverse();
-      applyIntroInput(dy * WHEEL_SENSITIVITY);
-    }
-  }
-
-  function onTouchStart(event) {
-    if (reduced || event.touches.length !== 1) {
-      touchLastY = null;
-      touchMode = null;
-      return;
-    }
-    touchLastY = event.touches[0].clientY;
-    if (!released) touchMode = 'intro';
-    else if ((window.scrollY || window.pageYOffset || 0) <= 0.5) touchMode = 'decide';
-    else touchMode = 'native';
-  }
-
-  function onTouchMove(event) {
-    if (reduced || touchLastY === null || event.touches.length !== 1) return;
-    const y = event.touches[0].clientY;
-    const dy = touchLastY - y;
-
-    if (touchMode === 'native') {
-      touchLastY = y;
-      return;
+    pause() {
+      this.playing = false;
+      cancelAnimationFrame(this.raf);
     }
 
-    if (touchMode === 'decide') {
-      if (Math.abs(dy) < 2) return;
-      if (dy < 0) {
-        event.preventDefault();
-        beginReverse();
-        touchMode = 'intro';
+    showStatic() {
+      if (this.settled) return;
+      if (!this.ready && !this.refresh()) return;
+      this.root.classList.add('is-ascii');
+      this.draw(0, true);
+    }
+
+    setWord(word, options = {}) {
+      const next = word && word.trim().length ? word.trim() : this.fallbackWord;
+      this.word = next;
+      if (this.words) {
+        const found = this.words.indexOf(next);
+        if (found >= 0) this.wordIndex = found;
+      }
+      if (this.textEl) this.textEl.textContent = next;
+
+      if (this.reduced) {
+        if (this.settle) return;
+        if (this.refresh()) {
+          this.root.classList.add('is-ascii');
+          this.draw(0, true);
+        }
+        return;
+      }
+
+      if (this.settled) return;
+      this.refresh();
+      this.elapsed = 0;
+      if (this.visible) this.start();
+      if (options.force && this.playing) this.draw(performance.now());
+    }
+
+    loop(now) {
+      if (!this.playing) return;
+      this.raf = requestAnimationFrame((next) => this.loop(next));
+      if (this.lastFrame && now - this.lastFrame < 31) return;
+      const dt = this.lastFrame ? Math.min(0.06, (now - this.lastFrame) / 1000) : 0.016;
+      this.lastFrame = now;
+      this.elapsed += dt;
+
+      if (this.words && this.words.length > 1) {
+        if (!this.lastSwitch) this.lastSwitch = now + this.interval;
+        if (now >= this.lastSwitch) {
+          this.lastSwitch = now + this.interval;
+          const nextIndex = (this.wordIndex + 1) % this.words.length;
+          const nextWord = this.words[nextIndex];
+          this.wordIndex = nextIndex;
+          this.word = nextWord;
+          if (this.textEl) this.textEl.textContent = nextWord;
+          this.refresh();
+          this.elapsed = 0;
+        }
+      }
+
+      this.draw(now);
+
+      if (this.settle && !this.settled) {
+        const holdEnd = this.introDuration / 1000 + this.settle.hold / 1000;
+        if (this.elapsed >= holdEnd) {
+          if (!this.settling) {
+            this.settling = true;
+            this.root.classList.add('is-settling');
+          }
+          if (this.elapsed >= holdEnd + this.settle.fadeMs / 1000 + 0.05) {
+            this.finishSettle();
+          }
+        }
+      }
+    }
+
+    finishSettle() {
+      this.settled = true;
+      this.settling = false;
+      this.pause();
+      this.root.classList.remove('is-ascii', 'is-settling');
+      this.root.classList.add('is-settled');
+    }
+
+    refresh() {
+      if (!this.canvas || !this.ctx || !this.textEl) return false;
+      if (!this.word) this.word = this.textEl.textContent.trim() || this.fallbackWord;
+
+      const rect = this.root.getBoundingClientRect();
+      const W = rect.width;
+      const H = rect.height;
+      if (!(W > 2 && H > 2)) {
+        this.ready = false;
+        return false;
+      }
+
+      const cs = window.getComputedStyle(this.textEl);
+      const fontSizeCss = parseFloat(cs.fontSize) || 64;
+      const family = cs.fontFamily || 'sans-serif';
+      const weight = cs.fontWeight || '500';
+      const compact = W < 480;
+
+      const divisor = this.box ? (compact ? 4.6 : 5.6) : (compact ? 5.4 : 5.6);
+      const cols = Math.round(clamp(W / divisor, 24, 132));
+      const rowsRatio = this.box ? 0.74 : 0.72;
+      const minRows = this.box ? 8 : (compact ? 11 : 12);
+      const rows = clamp(Math.round(cols * (H / W) * rowsRatio), minRows, 64);
+      if (!Number.isFinite(cols) || !Number.isFinite(rows)) return false;
+
+      // Rasterise the word in DM Sans on a 5x mask grid.
+      const m = document.createElement('canvas');
+      m.width = cols * 5;
+      m.height = rows * 5;
+      const g = m.getContext('2d', { willReadFrequently: true });
+      if (!g) return false;
+      g.clearRect(0, 0, m.width, m.height);
+      g.fillStyle = '#ffffff';
+      g.textAlign = 'left';
+      g.textBaseline = 'alphabetic';
+      let letterSpacing = 0;
+      if (cs.letterSpacing && cs.letterSpacing !== 'normal') {
+        const parsed = parseFloat(cs.letterSpacing);
+        if (Number.isFinite(parsed)) letterSpacing = (parsed / fontSizeCss) * 100;
+      }
+      try {
+        g.letterSpacing = `${letterSpacing}px`;
+      } catch (error) { /* older canvas engines ignore letter spacing */ }
+      g.font = `${weight} 100px ${family}`;
+
+      const metrics = g.measureText(this.word);
+      const ascent = Math.max(1, metrics.actualBoundingBoxAscent || 75);
+      const descent = Math.max(0, metrics.actualBoundingBoxDescent || 20);
+      const bboxLeft = metrics.actualBoundingBoxLeft || 0;
+      const bboxRight = metrics.actualBoundingBoxRight || metrics.width;
+      const bboxW = Math.max(1, bboxLeft + bboxRight);
+      const bboxH = Math.max(1, ascent + descent);
+
+      let scaleX;
+      let scaleY;
+      let tx;
+      let ty;
+      if (this.box) {
+        // Fit by height, then shrink if a long word would pass the side margins.
+        // Scale X and Y separately so the word keeps its natural shape in CSS pixels.
+        const naturalAspect = bboxW / bboxH;
+        let hFrac = this.boxFill;
+        if (hFrac * (H / W) * naturalAspect > 0.92) {
+          hFrac = (0.92 * W) / (H * naturalAspect);
+        }
+        const wFrac = hFrac * (H / W) * naturalAspect;
+        scaleX = (m.width * wFrac) / bboxW;
+        scaleY = (m.height * hFrac) / bboxH;
+        tx = (m.width - bboxW * scaleX) / 2 + bboxLeft * scaleX;
+        ty = (m.height - bboxH * scaleY) / 2 + ascent * scaleY;
       } else {
-        touchMode = 'native';
-        touchLastY = y;
-        return;
+        const cssW = (bboxW / 100) * fontSizeCss;
+        const cssH = (bboxH / 100) * fontSizeCss;
+        const widthFrac = clamp(cssW / W, 0.7, 0.985);
+        const heightFrac = clamp(cssH / H, 0.42, 0.96);
+        scaleX = (m.width * widthFrac) / bboxW;
+        scaleY = (m.height * heightFrac) / bboxH;
+        tx = (m.width - bboxW * scaleX) / 2 + bboxLeft * scaleX;
+        ty = (m.height - bboxH * scaleY) / 2 + ascent * scaleY;
+      }
+
+      g.setTransform(scaleX, 0, 0, scaleY, tx, ty);
+      g.fillText(this.word, 0, 0);
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      const data = g.getImageData(0, 0, m.width, m.height).data;
+
+      // Collect filled cells, left to right, with stable per-cell seeds.
+      let seed = 20109;
+      const rnd = () => {
+        seed = (seed * 16807) % 2147483647;
+        return seed / 2147483647;
+      };
+      const cells = new Array(cols);
+      let count = 0;
+      for (let x = 0; x < cols; x += 1) {
+        const stack = [];
+        for (let y = 0; y < rows; y += 1) {
+          let alphaSum = 0;
+          for (let j = 0; j < 5; j += 1) {
+            for (let i = 0; i < 5; i += 1) {
+              alphaSum += data[4 * ((5 * y + j) * m.width + 5 * x + i) + 3];
+            }
+          }
+          const fill = alphaSum / 6375;
+          if (fill < 0.18) continue;
+          stack.push({
+            y,
+            fill: Math.min(1, fill),
+            salt: rnd(),
+            phase: rnd() * TAU,
+            delay: rnd() * 0.12 + (x / cols) * 0.2
+          });
+          count += 1;
+        }
+        cells[x] = stack;
+      }
+
+      const cellW = W / cols;
+      const cellH = H / rows;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const pad = this.box ? 0 : 3;
+      const totalCols = cols + pad * 2;
+      const totalRows = rows + pad * 2;
+      const padW = totalCols * cellW;
+      const padH = totalRows * cellH;
+
+      this.canvas.width = Math.max(2, Math.round(padW * dpr));
+      this.canvas.height = Math.max(2, Math.round(padH * dpr));
+      if (this.box) {
+        this.canvas.style.left = '0';
+        this.canvas.style.top = '0';
+        this.canvas.style.width = '100%';
+        this.canvas.style.height = '100%';
+      } else {
+        this.canvas.style.left = `${((-pad / cols) * 100).toFixed(4)}%`;
+        this.canvas.style.top = `${((-pad / rows) * 100).toFixed(4)}%`;
+        this.canvas.style.width = `${((totalCols / cols) * 100).toFixed(4)}%`;
+        this.canvas.style.height = `${((totalRows / rows) * 100).toFixed(4)}%`;
+      }
+      this.ctx = this.canvas.getContext('2d');
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      // Build the glyph atlas: every character at every palette level.
+      const swCss = cellW * 1.8;
+      const shCss = cellH * 1.56;
+      const swDev = Math.max(2, Math.ceil(swCss * dpr));
+      const shDev = Math.max(2, Math.ceil(shCss * dpr));
+      const atlas = document.createElement('canvas');
+      atlas.width = swDev * ALPHABET.length;
+      atlas.height = shDev * PALETTE.length;
+      const brush = atlas.getContext('2d');
+      if (brush) {
+        brush.textAlign = 'center';
+        brush.textBaseline = 'middle';
+        brush.font = `700 ${Math.max(4, Math.round(cellH * 1.22 * dpr))}px ${GLYPH_STACK}`;
+        for (let p = 0; p < PALETTE.length; p += 1) {
+          brush.fillStyle = PALETTE[p];
+          for (let a = 0; a < ALPHABET.length; a += 1) {
+            brush.fillText(ALPHABET[a], (a + 0.5) * swDev, (p + 0.52) * shDev, swDev * 0.94);
+          }
+        }
+      }
+
+      this.cols = cols;
+      this.rows = rows;
+      this.cellW = cellW;
+      this.cellH = cellH;
+      this.pad = pad;
+      this.padW = padW;
+      this.padH = padH;
+      this.cells = cells;
+      this.atlas = atlas;
+      this.swCss = swCss;
+      this.shCss = shCss;
+      this.swDev = swDev;
+      this.shDev = shDev;
+      this.ready = true;
+
+      if (this.onMeta) this.onMeta({ cols, rows, cells: count });
+      return true;
+    }
+
+    draw(now, staticMode = false) {
+      if (!this.ready || !this.atlas || !this.ctx) return;
+      const ctx = this.ctx;
+      const cols = this.cols;
+      const rows = this.rows;
+      const cellW = this.cellW;
+      const cellH = this.cellH;
+      const pad = this.pad;
+      const t = (this.reduced || staticMode) ? 0 : now / 1000;
+      const e = (this.reduced || staticMode) ? 1 : clamp(this.elapsed / (this.introDuration / 1000), 0, 1);
+      const hover = (this.hoverRipple && !this.reduced && !staticMode) ? clamp(1 - (now - this.hoverTime) / 900, 0, 1) : 0;
+
+      ctx.clearRect(0, 0, this.padW, this.padH);
+
+      for (let x = 0; x < cols; x += 1) {
+        const group = this.cells[x];
+        if (!group || !group.length) continue;
+        const u = cols > 1 ? x / (cols - 1) : 0.5;
+        const swell = Math.sin(u * 7.4 - t * 1.9) * 0.65 + Math.sin(u * 13.6 - t * 2.5) * 0.35;
+
+        for (let j = 0; j < group.length; j += 1) {
+          const c = group[j];
+          let k = 1;
+          let off = 0;
+          if (!this.reduced && !staticMode) {
+            const local = clamp(e * 1.42 - c.delay, 0, 1);
+            k = local * local * (3 - 2 * local);
+            if (k <= 0.001) continue;
+            off = (1 - k) * cellH * rows * 0.52 * (0.35 + 0.65 * c.salt);
+          }
+
+          const waveY = this.wave ? cellH * 0.62 * swell * (0.3 + 0.7 * c.fill) * (0.55 + 0.45 * Math.min(1, e * 1.5)) : 0;
+          let hy = 0;
+          if (hover > 0.001) {
+            const dx = u - this.focusX;
+            hy = hover * cellH * 1.15 * Math.exp(-dx * dx * 64) * Math.sin(u * 22 + t * 6) * (0.35 + 0.65 * c.fill);
+          }
+
+          const px = (pad + x + 0.5) * cellW;
+          const py = (pad + c.y + 0.5) * cellH + waveY + off + hy;
+          if (py < -cellH * 2 || py > this.padH + cellH * 2) continue;
+
+          const shim = Math.sin(t * 1.5 + u * 9.5 - c.y * 0.18 + c.phase) * 0.16
+            + Math.sin(t * 0.8 + u * 17 + c.phase * 0.7) * 0.08;
+          const base = Math.pow(clamp(c.fill, 0, 1), 0.86) + shim;
+          let ai = Math.floor(base * (ALPHABET.length - 1) + 0.3);
+          if (ai < 0) ai = 0;
+          else if (ai >= ALPHABET.length) ai = ALPHABET.length - 1;
+          let ci = Math.floor(clamp(base, 0, 1) * (PALETTE.length - 1) + 0.15 + shim * 0.5);
+          if (ci < 0) ci = 0;
+          else if (ci >= PALETTE.length) ci = PALETTE.length - 1;
+
+          ctx.globalAlpha = k * (0.84 + 0.16 * Math.min(1, c.fill * 1.2));
+          ctx.drawImage(
+            this.atlas,
+            ai * this.swDev, ci * this.shDev, this.swDev, this.shDev,
+            px - this.swCss / 2, py - this.shCss / 2, this.swCss, this.shCss
+          );
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /* ---------- Hero ASCII film ---------- */
+
+  function initHeroFilm() {
+    const canvas = $('#hero-ascii');
+    const hero = $('#hero');
+    if (!canvas || !hero) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const RAMP = ' .:-=+*#%@';
+    const COLORS = [
+      'rgba(120, 110, 96, 0.30)',
+      'rgba(150, 137, 118, 0.44)',
+      'rgba(184, 167, 143, 0.58)',
+      'rgba(214, 195, 167, 0.72)',
+      'rgba(238, 221, 195, 0.84)',
+      'rgba(255, 248, 236, 0.93)'
+    ];
+
+    let W = 0;
+    let H = 0;
+    let cols = 0;
+    let rows = 0;
+    let cellW = 7.2;
+    let cellH = 11.2;
+    let colU = null;
+    let colEnv = null;
+    let playing = false;
+    let raf = 0;
+    let lastFrame = 0;
+
+    function fit() {
+      const rect = hero.getBoundingClientRect();
+      W = Math.max(1, rect.width);
+      H = Math.max(1, rect.height);
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      const compact = W < 760;
+      cellW = compact ? 5.6 : 7.2;
+      cellH = compact ? 9.0 : 11.2;
+      cols = Math.ceil(W / cellW) + 1;
+      rows = Math.ceil(H / cellH) + 1;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.font = `500 ${Math.max(7, cellH * 0.94).toFixed(1)}px ${GLYPH_STACK}`;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      colU = new Float32Array(cols);
+      colEnv = new Float32Array(cols);
+      for (let c = 0; c < cols; c += 1) {
+        const u = (c * cellW) / W;
+        colU[c] = u;
+        colEnv[c] = smoothstep(0, 0.16, u) * (1 - smoothstep(0.78, 0.99, u));
       }
     }
 
-    if (touchMode === 'intro') {
-      event.preventDefault();
-      touchLastY = y;
-      applyIntroInput(dy * TOUCH_SENSITIVITY);
+    function draw(now) {
+      if (!colU) return;
+      const t = reduced ? 0 : now / 1000;
+      const compact = W < 760;
+      const thickness = compact ? 17 : 28;
+      ctx.clearRect(0, 0, W, H);
+
+      for (let c = 0; c < cols; c += 1) {
+        const env = colEnv[c];
+        if (env <= 0.002) continue;
+        const u = colU[c];
+        const x = c * cellW + cellW * 0.12;
+        const cyA = H * (0.28 + 0.46 * u + 0.15 * Math.sin(u * 5.6 + t * 0.38) + 0.045 * Math.sin(u * 11.5 - t * 0.3 + 1.3));
+        const cyB = H * (0.74 - 0.30 * u + 0.13 * Math.sin(u * 4.9 - t * 0.34 + 2.0) + 0.038 * Math.sin(u * 10.4 + t * 0.25 + 0.5));
+
+        for (let r = 0; r < rows; r += 1) {
+          const y = r * cellH + cellH * 0.5;
+          const ny = y / H;
+
+          const dA = (y - cyA) / thickness;
+          const ridgeA = Math.exp(-dA * dA);
+          const edgeA = Math.exp(-Math.pow((Math.abs(dA) - 1.35) / 0.36, 2)) * 0.62;
+          const haloA = Math.exp(-(dA * dA) / 9) * 0.22;
+          const ribA = 0.55 + 0.45 * Math.sin(u * 44 + dA * 2.1 - t * 0.9);
+          let v = (ridgeA + edgeA + haloA) * (0.48 + 0.52 * ribA);
+
+          const dB = (y - cyB) / thickness;
+          const ridgeB = Math.exp(-dB * dB);
+          const edgeB = Math.exp(-Math.pow((Math.abs(dB) - 1.35) / 0.36, 2)) * 0.55;
+          const haloB = Math.exp(-(dB * dB) / 9) * 0.18;
+          const ribB = 0.55 + 0.45 * Math.sin(u * 39 + dB * 2.1 + t * 0.75 + 1.7);
+          v = Math.max(v, (ridgeB + edgeB + haloB) * (0.45 + 0.55 * ribB) * 0.82);
+
+          v *= env;
+          v *= smoothstep(0.01, 0.1, ny) * (1 - smoothstep(0.68, 0.96, ny));
+
+          // Quiet the centre so the headline stays easy to read.
+          const dx = (u - 0.5) / 0.33;
+          const dy = (ny - 0.46) / 0.27;
+          v *= 1 - 0.52 * Math.exp(-(dx * dx + dy * dy));
+
+          const hsh = Math.abs(Math.sin((c + 1) * 12.9898 + (r + 1) * 78.233 + 4.1) * 43758.5453) % 1;
+          let dust = 0;
+          if (hsh > 0.9945 && env > 0.15) {
+            dust = 0.16 + 0.18 * (0.5 + 0.5 * Math.sin(t * 1.4 + hsh * 90));
+          }
+          const val = Math.max(v, dust);
+          if (val < 0.13) continue;
+
+          const tw = Math.sin(t * 1.5 + c * 0.47 + r * 0.39) * 0.07;
+          const pix = clamp(Math.pow(val, 0.78), 0, 1);
+          let idx = Math.floor(pix * (RAMP.length - 1) + 0.25 + tw * 2);
+          if (idx < 1) idx = 1;
+          else if (idx >= RAMP.length) idx = RAMP.length - 1;
+          let ci = Math.floor(clamp(pix * 1.12 + tw, 0, 1) * (COLORS.length - 1));
+          if (ci < 0) ci = 0;
+          else if (ci >= COLORS.length) ci = COLORS.length - 1;
+
+          ctx.fillStyle = COLORS[ci];
+          ctx.fillText(RAMP[idx], x, y + Math.sin(t * 0.5 + c * 0.2) * 1.2);
+        }
+      }
     }
-  }
 
-  function onTouchEnd() {
-    touchLastY = null;
-    touchMode = null;
-  }
-
-  const DOWN_KEYS = new Set(['ArrowDown', 'PageDown', ' ', 'Spacebar']);
-  const UP_KEYS = new Set(['ArrowUp', 'PageUp']);
-
-  function onKeyDown(event) {
-    if (reduced || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    const target = event.target;
-    if (target && typeof target.closest === 'function' && target.closest('a, button, input, textarea, select, [contenteditable]')) {
-      return;
-    }
-
-    const down = DOWN_KEYS.has(event.key);
-    const up = UP_KEYS.has(event.key);
-    if (!down && !up) return;
-
-    const step = event.key === 'ArrowDown' || event.key === 'ArrowUp' ? 0.065 : 0.2;
-
-    if (!released) {
-      event.preventDefault();
-      applyIntroInput(down ? step : -step);
-      return;
-    }
-
-    if ((window.scrollY || window.pageYOffset || 0) <= 0.5 && up) {
-      event.preventDefault();
-      beginReverse();
-      applyIntroInput(-step);
-    }
-  }
-
-  /* ---------- Animation loop ---------- */
-
-  function tick(now) {
-    rafId = null;
-    const dt = Math.min(Math.max((now - lastFrame) / 1000, 0), 0.05);
-    lastFrame = now;
-
-    if (reduced) {
-      updateDom(now);
+    function loop(now) {
+      if (!playing) return;
+      raf = requestAnimationFrame(loop);
+      if (lastFrame && now - lastFrame < 31) return;
+      lastFrame = now;
       draw(now);
-      return;
     }
 
-    if (autoPlay) {
-      const t = clamp((now - autoPlay.start) / autoPlay.duration, 0, 1);
-      introTarget = lerp(autoPlay.from, 1, easeInOutCubic(t));
-      if (t >= 1) {
-        introTarget = 1;
-        autoPlay = null;
+    function setPlaying(next) {
+      if (reduced) return;
+      if (next === playing) return;
+      playing = next;
+      if (next) {
+        lastFrame = 0;
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(loop);
+      } else {
+        cancelAnimationFrame(raf);
       }
     }
 
-    if (!released && !snap && introTarget >= 1 && introProgress >= SNAP_THRESHOLD) {
-      snap = { start: now };
-    }
-
-    if (!released) {
-      const followRate = snap && introTarget >= 1 ? 18 : 9;
-      introProgress += (introTarget - introProgress) * (1 - Math.exp(-dt * followRate));
-      if (Math.abs(introTarget - introProgress) < 0.0004) introProgress = introTarget;
-
-      if (snap && introTarget >= 1 && now - snap.start >= SNAP_MS) {
-        introProgress = 1;
-        introTarget = 1;
-        snap = null;
-        released = true;
-        lockScroll(false);
-        const scrollY = window.scrollY || window.pageYOffset || 0;
-        flowTarget = clamp(scrollY / view.maxScroll, 0, 1);
-        flowProgress = flowTarget;
-        flowVel = 0;
-        wake();
-      }
-
-    } else {
-      const scrollY = window.scrollY || window.pageYOffset || 0;
-      flowTarget = clamp(scrollY / view.maxScroll, 0, 1);
-      const accel = (flowTarget - flowProgress) * 28 - flowVel * 10.4;
-      flowVel += accel * dt;
-      flowProgress += flowVel * dt;
-      if (flowProgress < 0) { flowProgress = 0; flowVel = 0; }
-      else if (flowProgress > 1) { flowProgress = 1; flowVel = 0; }
-      if (Math.abs(flowTarget - flowProgress) < 0.00035 && Math.abs(flowVel) < 0.0015) {
-        flowProgress = flowTarget;
-        flowVel = 0;
-      }
-    }
-
-    updateDom(now);
-    draw(now);
-
-    const introMoving =
-      !released &&
-      (Math.abs(introTarget - introProgress) > 0.0004 ||
-        Boolean(snap) ||
-        Boolean(autoPlay) ||
-        introTarget >= 1);
-    const flowMoving = released && (Math.abs(flowTarget - flowProgress) > 0.00035 || Math.abs(flowVel) > 0.0015);
-
-    if (introMoving || flowMoving) requestTick();
-  }
-
-  function requestTick() {
-    if (rafId !== null || document.hidden) return;
-    rafId = requestAnimationFrame(tick);
-  }
-
-  /* ---------- Size + lifecycle ---------- */
-
-  function resizeCanvas() {
-    updateView();
-
-    const scrollY = window.scrollY || window.pageYOffset || 0;
-    flowTarget = clamp(scrollY / view.maxScroll, 0, 1);
-    flowVel = 0;
-    if (reduced || released) flowProgress = flowTarget;
-
-    updateDom(performance.now());
-    draw(performance.now());
-  }
-
-  function onResize() {
-    if (resizeRaf !== null) return;
-    resizeRaf = requestAnimationFrame(() => {
-      resizeRaf = null;
-      resizeCanvas();
-      if (released && !reduced) wake();
-    });
-  }
-
-  function onReduceChange(event) {
-    reduced = event.matches;
-
+    fit();
     if (reduced) {
-      showAllReveals();
-      released = true;
-      introTarget = 1;
-      introProgress = 1;
-      snap = null;
-      autoPlay = null;
-      lockScroll(false);
-      touchLastY = null;
-      touchMode = null;
-      flowTarget = clamp((window.scrollY || 0) / view.maxScroll, 0, 1);
-      flowProgress = flowTarget;
-      flowVel = 0;
-      updateDom(performance.now());
-      draw(performance.now());
+      draw(0);
+      window.addEventListener('resize', debounce(() => {
+        fit();
+        draw(0);
+      }, 160));
       return;
     }
 
-    released = true;
-    introTarget = 1;
-    introProgress = 1;
-    snap = null;
-    autoPlay = null;
-    lockScroll(false);
-    flowTarget = clamp((window.scrollY || 0) / view.maxScroll, 0, 1);
-    flowProgress = flowTarget;
-    flowVel = 0;
-    updateDom(performance.now());
-    draw(performance.now());
-    wake();
+    if ('IntersectionObserver' in window) {
+      const io = new IntersectionObserver((entries) => {
+        setPlaying(entries[0].isIntersecting);
+      }, { threshold: 0.01 });
+      io.observe(hero);
+    } else {
+      setPlaying(true);
+    }
+
+    window.addEventListener('resize', debounce(() => {
+      fit();
+      if (playing) draw(performance.now());
+    }, 120));
   }
 
-  /* ---------- Init ---------- */
+  /* ---------- Bend stage ---------- */
 
-  updateView();
+  function initBendStage() {
+    const card = $('.bend-card');
+    const canvas = $('#bend-canvas');
+    if (!card || !canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const stateEl = $('#bend-state');
+    const readoutEl = $('#bend-readout');
+    const RAMP = ' .:-=+*#%@';
+    const COLORS = [
+      'rgba(120, 110, 96, 0.34)',
+      'rgba(150, 137, 118, 0.48)',
+      'rgba(184, 167, 143, 0.62)',
+      'rgba(214, 195, 167, 0.76)',
+      'rgba(238, 221, 195, 0.88)',
+      'rgba(255, 248, 236, 0.96)'
+    ];
 
-  if (reduced || (window.scrollY || window.pageYOffset || 0) > 1) {
-    released = true;
-    introTarget = 1;
-    introProgress = 1;
-    lockScroll(false);
-    flowTarget = clamp((window.scrollY || window.pageYOffset || 0) / view.maxScroll, 0, 1);
-    flowProgress = flowTarget;
-    flowVel = 0;
-  } else {
-    released = false;
-    introTarget = 0;
-    introProgress = 0;
-    flowTarget = 0;
-    flowProgress = 0;
-    flowVel = 0;
-    lockScroll(true);
+    let W = 0;
+    let H = 0;
+    let fontPx = 10.2;
+    let stepX = 6.5;
+    let stepY = 9.5;
+    let samples = 80;
+    let plotLeft = 0;
+    let plotRight = 0;
+    let plotTop = 58;
+    let plotH = 240;
+
+    let value = 0;
+    let vel = 0;
+    let target = 0;
+    let keyValue = 0;
+    let dragging = false;
+    let grabU = 0.5;
+    let dragStartY = 0;
+    let dragStartVal = 0;
+    let visible = false;
+    let playing = false;
+    let raf = 0;
+    let lastFrame = 0;
+    let lastState = '';
+    let lastReadout = '';
+
+    function fit() {
+      const rect = card.getBoundingClientRect();
+      W = Math.max(1, rect.width);
+      H = Math.max(1, rect.height);
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const small = W < 460;
+      fontPx = small ? 8.2 : 10.2;
+      stepX = fontPx * 0.64;
+      stepY = fontPx * 0.94;
+      plotTop = 58;
+      const plotBottom = Math.max(plotTop + 100, H - 58);
+      plotH = plotBottom - plotTop;
+      plotLeft = W * 0.055;
+      plotRight = W * 0.945;
+      samples = Math.max(34, Math.floor((plotRight - plotLeft) / stepX));
+      ctx.font = `500 ${fontPx.toFixed(1)}px ${GLYPH_STACK}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+    }
+
+    function draw(now) {
+      if (!W || !H) return;
+      const t = reduced ? 0 : now / 1000;
+      ctx.clearRect(0, 0, W, H);
+
+      // Sparse dust marks behind the ribbons.
+      for (let i = 0; i < 34; i += 1) {
+        const hx = fract(Math.sin(i * 3.1 + 1.7) * 43758.5453);
+        const hy = fract(Math.sin(i * 7.7 + 2.3) * 24634.6345);
+        if (hy < 0.1 || hy > 0.9) continue;
+        const tw = reduced ? 0.55 : 0.45 + 0.25 * Math.sin(t * 1.1 + i * 1.9);
+        ctx.fillStyle = `rgba(140, 127, 109, ${tw * 0.45})`;
+        ctx.fillText(hx > 0.5 ? '.' : ':', (0.06 + hx * 0.88) * W, (0.12 + hy * 0.76) * H);
+      }
+
+      for (let s = 0; s < 3; s += 1) {
+        const phase = s * 0.55 + 0.6;
+        const strandGain = s === 1 ? 1 : 0.82;
+        const bendGain = s === 1 ? 1 : 0.86;
+
+        for (let i = 0; i < samples; i += 1) {
+          const u = i / (samples - 1);
+          const x = plotLeft + u * (plotRight - plotLeft);
+          const g = Math.exp(-Math.pow((u - grabU) / 0.21, 2));
+          const idle = reduced ? 0 : 0.012 * Math.sin(u * 5.2 + t * 0.55 + s * 0.8);
+          const baseY = plotTop + plotH * (
+            0.5 + (s - 1) * 0.14
+            + 0.135 * Math.sin(u * TAU * 0.88 + phase)
+            + 0.042 * Math.sin(u * TAU * 1.9 - s * 0.35 + 0.8)
+          ) + plotH * idle;
+          const y = baseY + value * plotH * 0.36 * g * bendGain;
+
+          const dydu = plotH * (
+            0.135 * TAU * 0.88 * Math.cos(u * TAU * 0.88 + phase)
+            + 0.042 * TAU * 1.9 * Math.cos(u * TAU * 1.9 - s * 0.35 + 0.8)
+          ) + value * plotH * 0.36 * (-2 * (u - grabU) / Math.pow(0.21, 2)) * g * bendGain;
+          const slope = Math.abs(dydu) / (plotH * 0.9);
+          const glow = clamp(Math.abs(value) * g * 0.8 + slope * 0.55, 0, 1);
+
+          for (let o = -2; o <= 2; o += 1) {
+            const dist = Math.abs(o);
+            const rowGain = dist === 0 ? 1 : dist === 1 ? 0.72 : 0.34;
+            const hsh = fract(Math.sin((i + 1) * 12.9898 + (o + 3) * 78.233 + (s + 1) * 37.719) * 43758.5453);
+            if (hsh > 0.93 - glow * 0.2) continue;
+            const tw = reduced ? 0 : Math.sin(t * 1.2 + i * 0.43 + s * 1.7 + o * 0.9) * 0.05;
+            const intensity = rowGain * strandGain * (0.52 + 0.48 * glow) * (0.9 + tw + (hsh - 0.5) * 0.12);
+            if (intensity < 0.12) continue;
+            let ci = Math.floor(clamp(intensity, 0, 1) * (COLORS.length - 1) + glow * 1.1);
+            if (ci < 0) ci = 0;
+            else if (ci >= COLORS.length) ci = COLORS.length - 1;
+            let ri = Math.floor(Math.pow(clamp(intensity, 0, 1), 0.8) * (RAMP.length - 1) + 0.25 + (hsh - 0.5) * 1.4);
+            if (ri < 1) ri = 1;
+            else if (ri >= RAMP.length) ri = RAMP.length - 1;
+            ctx.fillStyle = COLORS[ci];
+            ctx.fillText(RAMP[ri], x, y + o * stepY);
+          }
+        }
+      }
+
+      const curve = Math.abs(value);
+      let stateName = 'Rest';
+      if (dragging) stateName = 'Bending';
+      else if (curve > 0.02) stateName = 'Bending';
+      else if (curve > 0.004 && Math.abs(vel) > 0.01) stateName = 'Settling';
+      if (curve < 0.006 && Math.abs(vel) < 0.03 && !dragging) stateName = 'Rest';
+
+      if (stateName !== lastState) {
+        lastState = stateName;
+        if (stateEl) {
+          stateEl.textContent = stateName;
+          stateEl.dataset.state = stateName.toLowerCase();
+        }
+      }
+      const nextReadout = `Curve ${curve.toFixed(2)}`;
+      if (nextReadout !== lastReadout) {
+        lastReadout = nextReadout;
+        if (readoutEl) readoutEl.textContent = nextReadout;
+      }
+      canvas.setAttribute('aria-valuenow', value.toFixed(2));
+      canvas.setAttribute('aria-valuetext', stateName === 'Rest' ? 'Resting' : `${stateName}, curve ${curve.toFixed(2)}`);
+    }
+
+    function loop(now) {
+      if (!playing) return;
+      raf = requestAnimationFrame(loop);
+      if (lastFrame && now - lastFrame < 31) return;
+      const dt = lastFrame ? Math.min(0.05, (now - lastFrame) / 1000) : 0.016;
+      lastFrame = now;
+
+      const stiffness = dragging ? 150 : 62;
+      const damping = dragging ? 20 : 9.5;
+      vel += (target - value) * stiffness * dt - vel * damping * dt;
+      value += vel * dt;
+      if (!dragging && Math.abs(target) < 0.001 && Math.abs(value) < 0.0015 && Math.abs(vel) < 0.01) {
+        value = 0;
+        vel = 0;
+        target = 0;
+      }
+      draw(now);
+    }
+
+    function setPlaying(next) {
+      visible = next;
+      if (reduced) {
+        if (visible) draw(performance.now());
+        return;
+      }
+      if (next === playing) return;
+      playing = next;
+      if (next) {
+        lastFrame = 0;
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(loop);
+      } else {
+        cancelAnimationFrame(raf);
+      }
+    }
+
+    fit();
+    if (reduced) {
+      canvas.tabIndex = -1;
+      draw(0);
+      window.addEventListener('resize', debounce(() => {
+        fit();
+        draw(0);
+      }, 160));
+      return;
+    }
+
+    canvas.addEventListener('pointerdown', (event) => {
+      dragging = true;
+      keyValue = 0;
+      grabU = clamp((event.clientX - canvas.getBoundingClientRect().left) / Math.max(1, W), 0.08, 0.92);
+      dragStartY = event.clientY;
+      dragStartVal = value;
+      target = value;
+      card.classList.add('is-bending');
+      try {
+        canvas.setPointerCapture(event.pointerId);
+      } catch (error) { /* pointer capture is optional */ }
+      event.preventDefault();
+    });
+
+    canvas.addEventListener('pointermove', (event) => {
+      if (!dragging) return;
+      const dy = (event.clientY - dragStartY) / Math.max(1, H);
+      target = clamp(dragStartVal + dy * 2.4, -0.85, 0.85);
+      event.preventDefault();
+    });
+
+    function endDrag(event) {
+      if (!dragging) return;
+      dragging = false;
+      target = keyValue;
+      card.classList.remove('is-bending');
+      if (event && event.pointerId !== undefined) {
+        try {
+          canvas.releasePointerCapture(event.pointerId);
+        } catch (error) { /* pointer capture is optional */ }
+      }
+    }
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+
+    canvas.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        grabU = 0.5;
+        const step = event.key === 'ArrowUp' ? -0.15 : 0.15;
+        keyValue = clamp(keyValue + step, -0.85, 0.85);
+        target = keyValue;
+      } else if (event.key === 'Home' || event.key === 'Escape' || event.key === ' ' || event.key === 'Enter') {
+        event.preventDefault();
+        keyValue = 0;
+        target = 0;
+        grabU = 0.5;
+      }
+    });
+
+    canvas.addEventListener('blur', () => {
+      keyValue = 0;
+      target = 0;
+    });
+
+    if ('IntersectionObserver' in window) {
+      const io = new IntersectionObserver((entries) => {
+        setPlaying(entries[0].isIntersecting);
+      }, { threshold: 0.01 });
+      io.observe(card);
+    } else {
+      setPlaying(true);
+    }
+
+    window.addEventListener('resize', debounce(() => {
+      fit();
+      if (playing) draw(performance.now());
+    }, 140));
   }
 
-  updateDom(performance.now());
-  draw(performance.now());
+  /* ---------- Instances ---------- */
 
-  if (document.fonts && document.fonts.ready) {
-    document.fonts.ready.then(() => {
-      updateView();
-      flowTarget = clamp((window.scrollY || window.pageYOffset || 0) / view.maxScroll, 0, 1);
-      flowVel = 0;
-      if (reduced || released) flowProgress = flowTarget;
-      draw(performance.now());
+  const heroRotatorRoot = $('#hero-rotator');
+  if (heroRotatorRoot) {
+    new AsciiHeadline(heroRotatorRoot, {
+      box: true,
+      words: ['flow.', 'bend.', 'settle.', 'ease.'],
+      interval: 2800,
+      introDuration: 900,
+      wave: 0.9,
+      boxFill: 0.72,
+      reduced
     });
   }
 
-  /* ---------- Events ---------- */
-
-  window.addEventListener('wheel', onWheel, { passive: false });
-  window.addEventListener('touchstart', onTouchStart, { passive: true });
-  window.addEventListener('touchmove', onTouchMove, { passive: false });
-  window.addEventListener('touchend', onTouchEnd, { passive: true });
-  window.addEventListener('touchcancel', onTouchEnd, { passive: true });
-  window.addEventListener('keydown', onKeyDown, { passive: false });
-
-  window.addEventListener(
-    'scroll',
-    () => {
-      if (reduced) {
-        draw(performance.now());
-        return;
-      }
-      if (!released) {
-        if ((window.scrollY || window.pageYOffset || 0) !== 0) window.scrollTo(0, 0);
-        return;
-      }
-      wake();
-    },
-    { passive: true }
-  );
-
-  window.addEventListener('resize', onResize, { passive: true });
-  window.addEventListener('orientationchange', onResize, { passive: true });
-
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !reduced && released) wake();
-  });
-
-  if (typeof reduceQuery.addEventListener === 'function') {
-    reduceQuery.addEventListener('change', onReduceChange);
-  } else if (typeof reduceQuery.addListener === 'function') {
-    reduceQuery.addListener(onReduceChange);
+  const smootherRoot = $('#smoother-word');
+  if (smootherRoot) {
+    new AsciiHeadline(smootherRoot, {
+      introDuration: 1150,
+      wave: 0.6,
+      reduced
+    });
   }
 
-  introCue.addEventListener('click', () => {
-    if (reduced) return;
-    if (released) {
-      const idea = document.getElementById('idea');
-      if (idea) idea.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      return;
-    }
-    if (snap || autoPlay || introTarget >= 1) return;
-    autoPlay = { start: performance.now(), duration: 2300, from: introTarget };
-    wake();
-  });
+  const footerRoot = $('#footer-word');
+  if (footerRoot) {
+    new AsciiHeadline(footerRoot, {
+      introDuration: 850,
+      wave: 0.55,
+      reduced,
+      settle: { hold: 650, fadeMs: 650 }
+    });
+  }
+
+  /* ---------- Playground ---------- */
+
+  const playgroundRoot = $('#playground-word');
+  const playgroundForm = $('#ascii-form');
+  const playgroundInput = $('#ascii-input');
+  const playgroundLive = $('#playground-live');
+  const playgroundMeta = $('#playground-meta');
+  const chips = $$('.chip');
+
+  let playground = null;
+
+  function cleanWord(raw) {
+    const value = String(raw == null ? '' : raw).replace(/[^\x20-\x7E]/g, '').replace(/\s+/g, ' ').trim();
+    return value.slice(0, 14);
+  }
+
+  function currentWord() {
+    return cleanWord(playgroundInput ? playgroundInput.value : '') || 'flow';
+  }
+
+  function syncChips(word) {
+    chips.forEach((chip) => chip.classList.toggle('is-active', chip.dataset.word === word));
+  }
+
+  function announceWord(word) {
+    if (playgroundLive) playgroundLive.textContent = `Showing the word ${word} as ASCII art.`;
+  }
+
+  if (playgroundRoot) {
+    playground = new AsciiHeadline(playgroundRoot, {
+      box: true,
+      boxFill: 0.62,
+      hoverRipple: true,
+      introDuration: 850,
+      wave: 0.62,
+      reduced,
+      placeholder: 'flow',
+      onMeta: (meta) => {
+        if (playgroundMeta) playgroundMeta.textContent = `[ ${meta.cols} × ${meta.rows} ]`;
+      }
+    });
+  }
+
+  if (playgroundForm && playgroundInput) {
+    let inputTimer = 0;
+
+    playgroundForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const word = currentWord();
+      playgroundInput.value = word;
+      syncChips(word);
+      if (playground) playground.setWord(word, { force: true });
+      announceWord(word);
+      playgroundInput.blur();
+    });
+
+    playgroundInput.addEventListener('input', () => {
+      window.clearTimeout(inputTimer);
+      inputTimer = window.setTimeout(() => {
+        const word = currentWord();
+        syncChips(word);
+        if (playground) playground.setWord(word, { force: true });
+        announceWord(word);
+      }, 140);
+    });
+
+    chips.forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const word = cleanWord(chip.dataset.word || '');
+        if (!word) return;
+        playgroundInput.value = word;
+        syncChips(word);
+        if (playground) playground.setWord(word, { force: true });
+        announceWord(word);
+      });
+    });
+  }
+
+  /* ---------- Start ---------- */
+
+  initHeroFilm();
+  initBendStage();
 })();
