@@ -329,17 +329,13 @@ a {
   margin: 0;
   color: var(--white);
   font-family: var(--serif);
-  font-size: clamp(5.4rem, 14.4vw, 14.5rem);
+  font-size: clamp(4.6rem, 15.2vw, 14.2rem);
   font-weight: 400;
   font-kerning: normal;
   font-feature-settings: "kern" 1, "liga" 1;
   letter-spacing: -0.04em;
   line-height: 0.8;
-  text-wrap: nowrap;
-}
-
-.hero__line {
-  display: block;
+  padding-bottom: 0.06em;
   white-space: nowrap;
 }
 
@@ -611,7 +607,7 @@ html.js .reveal.is-visible {
   }
 
   .hero__title {
-    font-size: clamp(4.15rem, 23vw, 8.2rem);
+    font-size: clamp(2.6rem, 20vw, 8rem);
     letter-spacing: -0.038em;
     line-height: 0.8;
   }
@@ -714,7 +710,7 @@ html.js .reveal.is-visible {
   }
 
   .hero__title {
-    font-size: clamp(3.5rem, 16vw, 6rem);
+    font-size: clamp(2.6rem, 16vw, 6rem);
   }
 
   .hero__aside {

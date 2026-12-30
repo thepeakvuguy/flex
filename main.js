@@ -62,7 +62,9 @@
   const RIBBON_WIDTH_UNITS = 1.35;
   const RIBBON_COLOR = '#f5eadb';
   const RIBBON_GLOW = 'rgba(245, 234, 219, 0.24)';
-  const CTRL = 12;
+  const TARGET_SAMPLES = 72;
+  const ENTRY_SAMPLES = 72;
+  const SNAKE_SAMPLES = 28;
   const SNAP_MS = 720;
   const SNAP_THRESHOLD = 0.985;
   const WHEEL_SENSITIVITY = 0.00072;
@@ -75,11 +77,7 @@
       to: 0.5,
       startDelay: 0.0,
       enterX: 0.27,
-      dir: 1,
-      phase: 0.45,
-      snakeAmp: 0.07,
-      tailDelay: 0.36,
-      waveFreq: 1.1
+      curveX: -0.24
     },
     {
       pathIndex: 0,
@@ -87,11 +85,7 @@
       to: 1,
       startDelay: 0.13,
       enterX: 0.55,
-      dir: -1,
-      phase: 1.85,
-      snakeAmp: 0.082,
-      tailDelay: 0.36,
-      waveFreq: 1.35
+      curveX: 0.22
     },
     {
       pathIndex: 1,
@@ -99,11 +93,7 @@
       to: 1,
       startDelay: 0.26,
       enterX: 0.39,
-      dir: 1,
-      phase: 3.2,
-      snakeAmp: 0.06,
-      tailDelay: 0.3,
-      waveFreq: 0.95
+      curveX: -0.17
     },
     {
       pathIndex: 2,
@@ -111,11 +101,7 @@
       to: 1,
       startDelay: 0.39,
       enterX: 0.72,
-      dir: -1,
-      phase: 4.45,
-      snakeAmp: 0.072,
-      tailDelay: 0.3,
-      waveFreq: 1.15
+      curveX: 0.19
     }
   ];
 
@@ -142,18 +128,16 @@
     const pathLength = iconLengths[def.pathIndex];
     const start = def.from * pathLength;
     const end = def.to * pathLength;
-    const tx = new Float32Array(CTRL);
-    const ty = new Float32Array(CTRL);
-    const sx = new Float32Array(CTRL);
-    const sy = new Float32Array(CTRL);
+    const targetX = new Float32Array(TARGET_SAMPLES);
+    const targetY = new Float32Array(TARGET_SAMPLES);
 
-    for (let j = 0; j < CTRL; j += 1) {
-      const point = pathEls[def.pathIndex].getPointAtLength(lerp(start, end, j / (CTRL - 1)));
-      tx[j] = point.x;
-      ty[j] = point.y;
+    for (let j = 0; j < TARGET_SAMPLES; j += 1) {
+      const point = pathEls[def.pathIndex].getPointAtLength(lerp(start, end, j / (TARGET_SAMPLES - 1)));
+      targetX[j] = point.x;
+      targetY[j] = point.y;
     }
 
-    return { ...def, tx, ty, sx, sy };
+    return { ...def, targetX, targetY, route: null };
   });
 
   /* ---------- Canvas view + scene ---------- */
@@ -170,8 +154,9 @@
     cornerSize: 40
   };
 
-  const ptsX = new Float32Array(CTRL);
-  const ptsY = new Float32Array(CTRL);
+  const snakeX = new Float32Array(SNAKE_SAMPLES);
+  const snakeY = new Float32Array(SNAKE_SAMPLES);
+  const scratchPoint = { x: 0, y: 0 };
 
   let introTarget = 0;
   let introProgress = 0;
@@ -215,17 +200,112 @@
       canvas.height = bufferHeight;
     }
 
-    ribbons.forEach((ribbon, index) => {
-      const baseX = ribbon.enterX * w;
-      for (let j = 0; j < CTRL; j += 1) {
-        const s = j / (CTRL - 1);
-        ribbon.sy[j] = -h * (0.025 + s * 0.995);
-        ribbon.sx[j] =
-          baseX +
-          ribbon.dir * (s - 0.18) * w * (0.11 + index * 0.018) +
-          Math.sin(s * Math.PI * 1.35 + ribbon.phase) * w * 0.045;
-      }
+    ribbons.forEach((ribbon) => {
+      ribbon.route = buildSnakeRoute(ribbon);
     });
+  }
+
+  /* ---------- Snake routes: from above the top edge into the icon, then along its path ---------- */
+
+  function buildSnakeRoute(ribbon) {
+    const scale = view.bigSize / ICON_VIEW;
+    const cx = view.bigCx;
+    const cy = view.bigCy;
+
+    const targetX = new Float32Array(TARGET_SAMPLES);
+    const targetY = new Float32Array(TARGET_SAMPLES);
+    for (let j = 0; j < TARGET_SAMPLES; j += 1) {
+      targetX[j] = cx + (ribbon.targetX[j] - 12) * scale;
+      targetY[j] = cy + (ribbon.targetY[j] - 12) * scale;
+    }
+
+    const tx0 = targetX[0];
+    const ty0 = targetY[0];
+    let tanX = targetX[1] - tx0;
+    let tanY = targetY[1] - ty0;
+    const tanLen = Math.hypot(tanX, tanY) || 1;
+    tanX /= tanLen;
+    tanY /= tanLen;
+
+    const p0x = view.w * ribbon.enterX;
+    const p0y = -Math.max(34, view.h * 0.04);
+    const dx = tx0 - p0x;
+    const dist = Math.hypot(dx, ty0 - p0y) || 1;
+
+    const p1x = p0x + dx * 0.18 + ribbon.curveX * dist;
+    const p1y = p0y + dist * 0.44;
+    const p2x = tx0 - tanX * dist * 0.34;
+    const p2y = ty0 - tanY * dist * 0.34;
+
+    const px = [];
+    const py = [];
+    const cum = [0];
+    let prevX = 0;
+    let prevY = 0;
+    let total = 0;
+
+    for (let j = 0; j <= ENTRY_SAMPLES; j += 1) {
+      const t = j / ENTRY_SAMPLES;
+      const u = 1 - t;
+      const x = u * u * u * p0x + 3 * u * u * t * p1x + 3 * u * t * t * p2x + t * t * t * tx0;
+      const y = u * u * u * p0y + 3 * u * u * t * p1y + 3 * u * t * t * p2y + t * t * t * ty0;
+      if (j > 0) total += Math.hypot(x - prevX, y - prevY);
+      px.push(x);
+      py.push(y);
+      cum.push(total);
+      prevX = x;
+      prevY = y;
+    }
+
+    const entry = total;
+
+    for (let j = 1; j < TARGET_SAMPLES; j += 1) {
+      const x = targetX[j];
+      const y = targetY[j];
+      total += Math.hypot(x - prevX, y - prevY);
+      px.push(x);
+      py.push(y);
+      cum.push(total);
+      prevX = x;
+      prevY = y;
+    }
+
+    return {
+      x: Float32Array.from(px),
+      y: Float32Array.from(py),
+      cum: Float32Array.from(cum),
+      count: px.length,
+      length: total,
+      entry,
+      target: total - entry
+    };
+  }
+
+  function routePoint(route, s, out) {
+    const last = route.count - 1;
+    if (s <= 0) {
+      out.x = route.x[0];
+      out.y = route.y[0];
+      return;
+    }
+    if (s >= route.length) {
+      out.x = route.x[last];
+      out.y = route.y[last];
+      return;
+    }
+
+    let lo = 0;
+    let hi = last;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (route.cum[mid] <= s) lo = mid;
+      else hi = mid;
+    }
+
+    const span = route.cum[hi] - route.cum[lo] || 1;
+    const f = (s - route.cum[lo]) / span;
+    out.x = route.x[lo] + (route.x[hi] - route.x[lo]) * f;
+    out.y = route.y[lo] + (route.y[hi] - route.y[lo]) * f;
   }
 
   function computeCornerTarget() {
@@ -265,62 +345,50 @@
     ctx.restore();
   }
 
-  function drawRibbons(p, icon, now) {
-    const scale = icon.size / ICON_VIEW;
+  function drawRibbons(p) {
+    const scale = view.bigSize / ICON_VIEW;
     const strokeWidth = Math.max(2, RIBBON_WIDTH_UNITS * scale);
-    const timeWave = now * 0.00022;
 
     ctx.lineWidth = strokeWidth;
     ctx.strokeStyle = RIBBON_COLOR;
 
     for (let index = 0; index < ribbons.length; index += 1) {
       const ribbon = ribbons[index];
+      const route = ribbon.route;
+      if (!route) continue;
+
       const raw = clamp((p - ribbon.startDelay) / (1 - ribbon.startDelay), 0, 1);
-      if (raw <= 0.0001) continue;
+      if (raw <= 0.0005) continue;
 
-      for (let j = 0; j < CTRL; j += 1) {
-        const s = j / (CTRL - 1);
-        const pointDelay = s * ribbon.tailDelay;
-        const q = clamp((raw - pointDelay) / (1 - pointDelay), 0, 1);
-        const e = easeInOutCubic(q);
+      // The head runs along the route. The body is the same length as the
+      // target path and follows behind the head, so it settles on the icon.
+      const headS = raw * route.length;
+      const tailS = Math.max(0, headS - route.target);
+      if (headS - tailS < 1) continue;
 
-        const targetX = icon.cx + (ribbon.tx[j] - 12) * scale;
-        const targetY = icon.cy + (ribbon.ty[j] - 12) * scale;
-        const startX = ribbon.sx[j];
-        const startY = ribbon.sy[j];
-
-        const wave = Math.sin(Math.PI * e);
-        const snakeX =
-          Math.sin((s * ribbon.waveFreq * 1.9 + ribbon.phase + timeWave) * Math.PI) *
-          view.w *
-          ribbon.snakeAmp *
-          wave;
-        const snakeY =
-          Math.cos((s * 1.7 + ribbon.phase + timeWave * 0.6) * Math.PI) *
-          view.h *
-          0.028 *
-          wave;
-
-        ptsX[j] = startX + (targetX - startX) * e + snakeX;
-        ptsY[j] = startY + (targetY - startY) * e + snakeY;
+      for (let j = 0; j < SNAKE_SAMPLES; j += 1) {
+        const s = lerp(tailS, headS, j / (SNAKE_SAMPLES - 1));
+        routePoint(route, s, scratchPoint);
+        snakeX[j] = scratchPoint.x;
+        snakeY[j] = scratchPoint.y;
       }
 
       ctx.beginPath();
-      ctx.moveTo(ptsX[0], ptsY[0]);
+      ctx.moveTo(snakeX[0], snakeY[0]);
 
-      for (let j = 0; j < CTRL - 1; j += 1) {
+      for (let j = 0; j < SNAKE_SAMPLES - 1; j += 1) {
         const i0 = Math.max(0, j - 1);
         const i1 = j;
         const i2 = j + 1;
-        const i3 = Math.min(CTRL - 1, j + 2);
-        const x1 = ptsX[i1];
-        const y1 = ptsY[i1];
-        const x2 = ptsX[i2];
-        const y2 = ptsY[i2];
-        const cp1x = x1 + (x2 - ptsX[i0]) / 6;
-        const cp1y = y1 + (y2 - ptsY[i0]) / 6;
-        const cp2x = x2 - (ptsX[i3] - x1) / 6;
-        const cp2y = y2 - (ptsY[i3] - y1) / 6;
+        const i3 = Math.min(SNAKE_SAMPLES - 1, j + 2);
+        const x1 = snakeX[i1];
+        const y1 = snakeY[i1];
+        const x2 = snakeX[i2];
+        const y2 = snakeY[i2];
+        const cp1x = x1 + (x2 - snakeX[i0]) / 6;
+        const cp1y = y1 + (y2 - snakeY[i0]) / 6;
+        const cp2x = x2 - (snakeX[i3] - x1) / 6;
+        const cp2y = y2 - (snakeY[i3] - y1) / 6;
         ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x2, y2);
       }
 
@@ -336,7 +404,7 @@
     if (p <= 0.0005) return;
 
     const icon = currentIcon(now);
-    const exact = p >= 0.999;
+    const exact = p >= SNAP_THRESHOLD;
 
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -344,7 +412,7 @@
     ctx.shadowBlur = Math.max(7, icon.size * 0.05);
 
     if (exact) drawExactIcon(icon);
-    else drawRibbons(p, icon, now);
+    else drawRibbons(p);
 
     ctx.shadowBlur = 0;
     ctx.shadowColor = 'transparent';
