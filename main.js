@@ -149,12 +149,12 @@
       [[0.94, 0.655], [0.94, 0.815], [0.743, 0.945], [0.5, 0.945]],
       [[0.5, 0.945], [0.257, 0.945], [0.06, 0.815], [0.06, 0.655]],
       [[0.06, 0.655], [0.06, 0.495], [0.257, 0.365], [0.5, 0.365]],
-      [[0.5, 0.365], [0.5467, 0.365], [0.5933, 0.365], [0.64, 0.365]],
-      [[0.64, 0.365], [0.86, 0.365], [0.86, 0.655], [0.64, 0.655]],
-      [[0.64, 0.655], [0.46, 0.655], [0.28, 0.655], [0.10, 0.655]]
+      [[0.5, 0.365], [0.5333, 0.365], [0.5667, 0.365], [0.60, 0.365]],
+      [[0.60, 0.365], [0.90, 0.365], [0.90, 0.70], [0.60, 0.70]],
+      [[0.60, 0.70], [0.4333, 0.70], [0.2667, 0.70], [0.10, 0.70]]
     ],
     x1: [[[0.08, 0.4], [0.28, 0.56], [0.62, 0.82], [0.92, 0.93]]],
-    x2: [[[0.92, 0.4], [0.9, 0.52], [0.45, 0.82], [0.08, 0.93]]]
+    x2: [[[0.92, 0.4], [0.78, 0.55], [0.48, 0.78], [0.08, 0.93]]]
   };
 
   /* ---------- Helpers ---------- */
@@ -203,11 +203,6 @@
     bigSize: 200,
     maxScroll: 1,
     compact: false,
-    laneCx: 0,
-    laneAmp: 16,
-    exitX: 0,
-    exitSway: 0,
-    heroBottom: 900,
     travelStroke: 12,
     wordStroke: 24,
     word: { x: 0, y: 0, w: 0, h: 0 }
@@ -218,7 +213,7 @@
   const postX = new Float32Array(POST_SAMPLES);
   const postY = new Float32Array(POST_SAMPLES);
   const scratchPoint = { x: 0, y: 0 };
-  const postSnakes = POST_SNAKES.map((def) => ({ ...def, route: null, target: null }));
+  const postSnakes = POST_SNAKES.map((def) => ({ ...def, target: null }));
 
   let introTarget = 0;
   let introProgress = 0;
@@ -370,41 +365,6 @@
 
   /* ---------- Post-hero routes: hero icon -> empty lane -> footer word ---------- */
 
-  function smoothPolyline(points, count) {
-    const result = [];
-    const n = points.length;
-    for (let i = 0; i < count; i += 1) {
-      const f = (i / (count - 1)) * (n - 1);
-      const idx = Math.min(n - 2, Math.floor(f));
-      const t = f - idx;
-      const p0 = points[Math.max(0, idx - 1)];
-      const p1 = points[idx];
-      const p2 = points[idx + 1];
-      const p3 = points[Math.min(n - 1, idx + 2)];
-      const t2 = t * t;
-      const t3 = t2 * t;
-      const x =
-        0.5 *
-        (2 * p1[0] +
-          (-p0[0] + p2[0]) * t +
-          (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 +
-          (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3);
-      const y =
-        0.5 *
-        (2 * p1[1] +
-          (-p0[1] + p2[1]) * t +
-          (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 +
-          (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3);
-      result.push({ x, y });
-    }
-    return result;
-  }
-
-  function cubicHermite(a0, a1, m0, m1, t) {
-    const t2 = t * t, t3 = t2 * t;
-    return (2 * t3 - 3 * t2 + 1) * a0 + (t3 - 2 * t2 + t) * m0 + (-2 * t3 + 3 * t2) * a1 + (t3 - t2) * m1;
-  }
-
   function evalWordShape(kind, u, cellX, cellW, word) {
     const segs = WORD_BEZIERS[kind];
     const total = segs.length;
@@ -420,50 +380,11 @@
   }
 
   function sampleWordShape(kind, count, cellX, cellW, word) {
-    const segs = WORD_BEZIERS[kind];
-    const total = segs.length;
     const pts = [];
     for (let i = 0; i < count; i++) {
-      let u = (i / (count - 1)) * total;
-      let idx = Math.min(total - 1, Math.floor(u));
-      let t = u - idx;
-      if (i === count - 1) { idx = total - 1; t = 1; }
-      const s = segs[idx];
-      const omt = 1 - t;
-      const x = omt * omt * omt * s[0][0] + 3 * omt * omt * t * s[1][0] + 3 * omt * t * t * s[2][0] + t * t * t * s[3][0];
-      const y = omt * omt * omt * s[0][1] + 3 * omt * omt * t * s[1][1] + 3 * omt * t * t * s[2][1] + t * t * t * s[3][1];
-      pts.push({ x: cellX + x * cellW, y: word.y + y * word.h });
+      pts.push(evalWordShape(kind, i / (count - 1), cellX, cellW, word));
     }
     return pts;
-  }
-
-  function freeIntervals(y, obstacles, w) {
-    let spans = [[0, w]];
-    for (let oi = 0; oi < obstacles.length; oi++) {
-      const o = obstacles[oi];
-      const cr = o.cr || 0;
-      if (y < o.t - cr || y > o.b + cr) continue;
-      let shrink = 0;
-      if (y < o.t) {
-        const d = clamp((o.t - y) / cr, 0, 1);
-        shrink = cr * (1 - Math.sqrt(Math.max(0, 1 - d * d)));
-      } else if (y > o.b) {
-        const d = clamp((y - o.b) / cr, 0, 1);
-        shrink = cr * (1 - Math.sqrt(Math.max(0, 1 - d * d)));
-      }
-      shrink = Math.min(shrink, (o.r - o.l) * 0.44);
-      const ol = o.l + shrink, or = o.r - shrink;
-      const next = [];
-      for (let si = 0; si < spans.length; si++) {
-        const a = spans[si][0], b = spans[si][1];
-        if (or <= a || ol >= b) { next.push([a, b]); continue; }
-        if (ol > a) next.push([a, Math.min(b, ol)]);
-        if (or < b) next.push([Math.max(a, or), b]);
-      }
-      spans = next;
-      if (!spans.length) break;
-    }
-    return spans.filter((s) => s[1] - s[0] > 0.5);
   }
 
   function joinRadius(p0, c1, c2, p1) {
