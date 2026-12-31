@@ -10,6 +10,10 @@
 
   const Ascii = window.FlexAscii;
   if (Ascii) {
+    const heroFilm = $('#hero-ascii');
+    if (heroFilm) {
+      new Ascii.AsciiRibbons(heroFilm, $('#lookup'), { reduced: Ascii.reduced });
+    }
     const heroWord = $('#hero-rotator');
     if (heroWord) {
       new Ascii.AsciiHeadline(heroWord, {
@@ -403,6 +407,7 @@
     if (!result || result.ok) return '';
     const text = String(result.error && result.error.message ? result.error.message : '');
     if (/timed out/i.test(text)) return 'Timed out';
+    if (/\(429\)|too many requests/i.test(text)) return 'Rate limited';
     if (isAbortError(result.error)) return 'Stopped';
     return 'No answer';
   }
@@ -564,15 +569,192 @@
     return { label: 'High risk', badge: 'danger', tone: 'high' };
   }
 
+  /* ---------- Security checks: extra providers ---------- */
+
+  const VPN_BRANDS = [
+    [/nordvpn|nord vpn/i, 'NordVPN'],
+    [/expressvpn|express vpn/i, 'ExpressVPN'],
+    [/surfshark/i, 'Surfshark'],
+    [/cyberghost/i, 'CyberGhost'],
+    [/proton\s?vpn/i, 'Proton VPN'],
+    [/private internet access/i, 'PIA'],
+    [/mullvad/i, 'Mullvad'],
+    [/windscribe/i, 'Windscribe'],
+    [/ipvanish/i, 'IPVanish'],
+    [/hotspot shield/i, 'Hotspot Shield'],
+    [/tunnelbear/i, 'TunnelBear'],
+    [/purevpn/i, 'PureVPN'],
+    [/hide\.?me/i, 'hide.me'],
+    [/ivpn/i, 'IVPN'],
+    [/airvpn/i, 'AirVPN'],
+    [/azirevpn/i, 'AzireVPN'],
+    [/vyprvpn/i, 'VyprVPN'],
+    [/astrill/i, 'Astrill'],
+    [/strongvpn/i, 'StrongVPN'],
+    [/privatevpn/i, 'PrivateVPN'],
+    [/perfect privacy/i, 'Perfect Privacy'],
+    [/trust\.zone/i, 'Trust.Zone']
+  ];
+
+  function vpnBrandFromText(text) {
+    if (!text) return null;
+    for (const [pattern, name] of VPN_BRANDS) {
+      if (pattern.test(text)) return name;
+    }
+    return null;
+  }
+
+  function parseIpinfoWidget(data) {
+    const root = data && data.data && typeof data.data === 'object' ? data.data : null;
+    if (!root) return null;
+    const privacy = root.privacy && typeof root.privacy === 'object' ? root.privacy : null;
+    if (!privacy) return null;
+    const bool = (key) => (typeof privacy[key] === 'boolean' ? privacy[key] : null);
+    return {
+      vpn: bool('vpn'),
+      proxy: bool('proxy'),
+      tor: bool('tor'),
+      hosting: bool('hosting'),
+      service: typeof privacy.service === 'string' && privacy.service.trim() ? privacy.service.trim() : null,
+      hostname: first(root.hostname),
+      org: first(root.org)
+    };
+  }
+
+  function parseProxyCheck(data, ip) {
+    if (!data || typeof data !== 'object' || data.status !== 'ok') return null;
+    let entry = data[ip];
+    if (!entry || typeof entry !== 'object') {
+      const key = Object.keys(data).find((name) => name !== 'status' && data[name] && typeof data[name] === 'object');
+      entry = key ? data[key] : null;
+    }
+    if (!entry || typeof entry !== 'object') return null;
+    const type = typeof entry.type === 'string' && entry.type.trim() ? entry.type.trim() : null;
+    const typeLower = type ? type.toLowerCase() : '';
+    const flagged = entry.proxy === true || entry.proxy === 'yes' || entry.proxy === 'partial';
+    const vpn = /vpn|wireguard|openvpn/i.test(typeLower);
+    const tor = /(^|[^a-z])tor([^a-z]|$)/i.test(typeLower);
+    return {
+      vpn,
+      tor,
+      proxy: flagged && !vpn && !tor,
+      hosting: /hosting|datacenter|data center/i.test(typeLower),
+      risk: numOrNull(entry.risk),
+      provider: first(entry.provider, entry.organisation),
+      organisation: first(entry.organisation),
+      hostname: first(entry.hostname)
+    };
+  }
+
+  // ProxyCheck has no CORS headers. Ask the fast reader relay first, then
+  // hedge with AllOrigins if it fails or stalls. One valid answer is enough.
+  async function fetchProxyCheck(ip, signal) {
+    const target = `https://proxycheck.io/v2/${encodeURIComponent(ip)}?vpn=1&asn=1&risk=1&seen=1`;
+    if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
+
+    return await new Promise((resolve, reject) => {
+      const controllers = [];
+      const timers = [];
+      let hedgeTimer = 0;
+      let allOriginsStarted = false;
+      let finished = false;
+      let pending = 0;
+      let anyTimedOut = false;
+      let lastError = null;
+
+      const cleanup = () => {
+        window.clearTimeout(hedgeTimer);
+        timers.forEach((timer) => window.clearTimeout(timer));
+        if (signal) signal.removeEventListener('abort', onOuterAbort);
+      };
+      const abortAll = () => controllers.forEach((controller) => controller.abort());
+      const fail = () => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        if (signal && signal.aborted) reject(new DOMException('Aborted', 'AbortError'));
+        else if (anyTimedOut) reject(new Error('Request timed out'));
+        else reject(lastError || new Error('No ProxyCheck answer'));
+      };
+
+      let startAllOrigins;
+      function onOuterAbort() {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        abortAll();
+        reject(new DOMException('Aborted', 'AbortError'));
+      }
+
+      const startRelay = (name, run) => {
+        const controller = new AbortController();
+        controllers.push(controller);
+        pending += 1;
+        let timedOut = false;
+        const timer = window.setTimeout(() => {
+          timedOut = true;
+          anyTimedOut = true;
+          controller.abort();
+        }, 5500);
+        timers.push(timer);
+        run(controller.signal).then((value) => {
+          window.clearTimeout(timer);
+          if (!parseProxyCheck(value, ip)) throw new Error(value && value.message ? String(value.message) : 'No ProxyCheck answer');
+          pending -= 1;
+          if (finished) return;
+          finished = true;
+          cleanup();
+          abortAll();
+          resolve({ data: value, relay: name });
+        }).catch((error) => {
+          window.clearTimeout(timer);
+          pending -= 1;
+          lastError = error || lastError;
+          if (finished) return;
+          if (name === 'jina' && !allOriginsStarted) {
+            startAllOrigins();
+            return;
+          }
+          if (pending === 0) fail();
+        });
+      };
+
+      startAllOrigins = () => {
+        if (finished || allOriginsStarted) return;
+        if (signal && signal.aborted) { fail(); return; }
+        allOriginsStarted = true;
+        window.clearTimeout(hedgeTimer);
+        startRelay('allorigins', (relaySignal) => fetchJSON(`https://api.allorigins.win/raw?url=${encodeURIComponent(target)}`, { signal: relaySignal, timeout: 6000 }));
+      };
+
+      if (signal) signal.addEventListener('abort', onOuterAbort, { once: true });
+      startRelay('jina', async (relaySignal) => {
+        const response = await fetch(`https://r.jina.ai/${target}`, {
+          signal: relaySignal,
+          headers: { Accept: 'text/plain' }
+        });
+        if (!response.ok) throw new Error(`Request failed (${response.status})`);
+        const text = await response.text();
+        const start = text.indexOf('{');
+        const end = text.lastIndexOf('}');
+        if (start < 0 || end <= start) throw new Error('Unreadable relay answer');
+        return JSON.parse(text.slice(start, end + 1));
+      });
+      hedgeTimer = window.setTimeout(startAllOrigins, 1500);
+    });
+  }
+
   /* ---------- Gather one lookup ---------- */
 
   async function gatherLookup(parsed, signal) {
     const ip = parsed.normalized;
     const reverse = reverseDnsName(parsed);
 
-    const [ipqueryR, ipwhoR, rdapR, ptrR, prefixR, torR] = await Promise.all([
+    const [ipqueryR, ipwhoR, infoR, proxyR, rdapR, ptrR, prefixR, torR] = await Promise.all([
       timed(fetchJSON(`https://api.ipquery.io/${encodeURIComponent(ip)}`, { signal, timeout: 9000 })),
       timed(fetchJSON(`https://ipwho.is/${encodeURIComponent(ip)}`, { signal, timeout: 9000 })),
+      timed(fetchJSON(`https://ipinfo.io/widget/demo/${encodeURIComponent(ip)}`, { signal, timeout: 8000 })),
+      timed(fetchProxyCheck(ip, signal)),
       timed(fetchJSON(`https://rdap.org/ip/${encodeURIComponent(ip)}`, { signal, timeout: 12000 })),
       timed(fetchJSON(`https://dns.google/resolve?name=${encodeURIComponent(reverse)}&type=PTR`, { signal, timeout: 7000 })),
       timed(fetchJSON(`https://stat.ripe.net/data/prefix-overview/data.json?resource=${encodeURIComponent(ip)}`, { signal, timeout: 9000 })),
@@ -593,9 +775,13 @@
       : null;
     const prefixParsed = prefixR.ok && prefixR.value && prefixR.value.status === 'ok' && prefixR.value.data ? prefixR.value.data : null;
     const tor = torR.ok ? torR.value : null;
+    const ipinfo = infoR.ok ? parseIpinfoWidget(infoR.value) : null;
+    const proxycheck = proxyR.ok && proxyR.value ? parseProxyCheck(proxyR.value.data, ip) : null;
 
     const iqOk = Boolean(iq);
     const whOk = Boolean(wh);
+    const infoOk = Boolean(ipinfo);
+    const pcOk = Boolean(proxycheck);
     const rdapOk = Boolean(rdapNet);
     const ptrOk = ptrData !== null;
     const prefixOk = Boolean(prefixParsed);
@@ -605,7 +791,7 @@
     // The updater keeps the timestamp only while it is under two weeks old.
     const torStale = torOk && (torAgeHours === null || torAgeHours > 336);
 
-    if (!iqOk && !whOk && !rdapOk && !ptrOk && !prefixOk) {
+    if (!iqOk && !whOk && !infoOk && !pcOk && !rdapOk && !ptrOk && !prefixOk) {
       throw new Error('No lookup source answered.');
     }
 
@@ -660,29 +846,93 @@
 
     const riskRaw = iq && iq.risk && typeof iq.risk === 'object' ? iq.risk : {};
     const flag = (key) => (typeof riskRaw[key] === 'boolean' ? riskRaw[key] : null);
+    const providerVpn = flag('is_vpn');
+    const providerProxy = flag('is_proxy');
     const providerTor = flag('is_tor');
+    const providerHosting = flag('is_datacenter');
     const torListed = tor ? tor.set.has(ip) : null;
-    const torDetected = providerTor === true || torListed === true;
-    const torKnown = providerTor !== null || torListed !== null;
-    let score = numOrNull(riskRaw.risk_score);
-    if (score !== null) score = Math.round(clamp(score, 0, 100));
-    if (score === null && torDetected) score = 100;
+
+    const nameText = [
+      ...(ptrNames || []),
+      iq && iq.isp ? iq.isp.isp : null,
+      iq && iq.isp ? iq.isp.org : null,
+      whConn.isp,
+      whConn.org,
+      whConn.domain,
+      ipinfo ? ipinfo.hostname : null,
+      ipinfo ? ipinfo.org : null,
+      proxycheck ? proxycheck.provider : null,
+      proxycheck ? proxycheck.organisation : null,
+      proxycheck ? proxycheck.hostname : null
+    ].filter(Boolean).join(' ');
+    const vpnBrand = vpnBrandFromText(nameText);
+    const bareVpnToken = /(^|[^a-z])vpn([^a-z]|$)/i.test(nameText);
+    const proxyHint = /(^|[^a-z])(proxy|socks5?)([^a-z]|$)/i.test(nameText);
+
+    const providers = [
+      { name: 'ipquery.io', vpn: providerVpn, proxy: providerProxy, tor: providerTor, hosting: providerHosting, risk: numOrNull(riskRaw.risk_score) },
+      { name: 'IPinfo', vpn: ipinfo ? ipinfo.vpn : null, proxy: ipinfo ? ipinfo.proxy : null, tor: ipinfo ? ipinfo.tor : null, hosting: ipinfo ? ipinfo.hosting : null, risk: null },
+      { name: 'ProxyCheck.io', vpn: proxycheck ? proxycheck.vpn : null, proxy: proxycheck ? proxycheck.proxy : null, tor: proxycheck ? proxycheck.tor : null, hosting: proxycheck ? proxycheck.hosting : null, risk: proxycheck ? proxycheck.risk : null }
+    ];
+    const observed = (key) => providers.some((provider) => provider[key] !== null);
+
+    // Provider detections add up. A known VPN brand can stand alone, but a bare
+    // "vpn" or "proxy" name token only fills in when no provider answered.
+    const consensus = (key, strongHint) => {
+      if (providers.some((provider) => provider[key] === true) || strongHint) return true;
+      if (providers.some((provider) => provider[key] === false)) return false;
+      return null;
+    };
+    const vpnStrongHint = Boolean(vpnBrand) || (!observed('vpn') && bareVpnToken);
+    const proxyStrongHint = !observed('proxy') && proxyHint;
+    const vpn = consensus('vpn', vpnStrongHint);
+    const proxy = consensus('proxy', proxyStrongHint);
+    const datacenter = consensus('hosting', false);
+    const torDetected = providers.some((provider) => provider.tor === true) || torListed === true;
+    const torKnown = providers.some((provider) => provider.tor !== null) || torListed !== null;
+    const vpnService = vpn ? first(ipinfo && ipinfo.service, vpnBrand) : null;
+
+    const scoreValues = providers
+      .map((provider) => provider.risk)
+      .filter((value) => value !== null)
+      .map((value) => Math.round(clamp(value, 0, 100)));
+    let score = scoreValues.length ? Math.max(...scoreValues) : null;
+    if (score === null) {
+      if (torDetected) score = 100;
+      else if (vpn || proxy) score = 55;
+    } else if (torDetected) {
+      score = 100;
+    } else if (vpn && proxy) {
+      score = Math.max(score, 65);
+    } else if (vpn || proxy) {
+      score = Math.max(score, 55);
+    }
+
+    const flaggedBy = {
+      vpn: providers.filter((provider) => provider.vpn === true).map((provider) => provider.name),
+      proxy: providers.filter((provider) => provider.proxy === true).map((provider) => provider.name),
+      tor: providers.filter((provider) => provider.tor === true).map((provider) => provider.name),
+      datacenter: providers.filter((provider) => provider.hosting === true).map((provider) => provider.name)
+    };
+    if (vpnStrongHint) flaggedBy.vpn.push('network name');
+    if (proxyStrongHint) flaggedBy.proxy.push('network name');
+    if (torListed === true) flaggedBy.tor.push('Tor Project');
 
     const security = {
       score,
       risk: riskInfo(score),
-      vpn: flag('is_vpn'),
-      proxy: flag('is_proxy'),
+      vpn,
+      proxy,
       tor: torDetected ? true : (torKnown ? false : null),
-      datacenter: flag('is_datacenter'),
+      datacenter,
       mobile: flag('is_mobile'),
+      vpnService,
+      flaggedBy,
       torListed,
       torListCount: tor ? tor.count : null,
       torListUpdated: tor ? tor.updated : null,
       torListStale: torStale,
-      torAgeHours,
-      providerAvailable: Boolean(iq && iq.risk && typeof iq.risk === 'object'),
-      providerSource: iq && iq.risk ? 'ipquery.io' : null
+      torAgeHours
     };
 
     const asnEntry = prefixAsns.find((entry) => extractAsnNumber(entry && entry.asn) === asnNumber) || prefixAsns[0] || null;
@@ -724,6 +974,22 @@
         role: 'Location, network & risk signals',
         state: iqOk ? 'ok' : 'failed',
         meta: iqOk ? msLabel(ipqueryR) : sourceErrorLabel(ipqueryR)
+      },
+      {
+        key: 'ipinfo',
+        name: 'IPinfo',
+        href: 'https://ipinfo.io/',
+        role: 'VPN, proxy, Tor & hosting checks',
+        state: infoOk ? 'ok' : 'failed',
+        meta: infoOk ? msLabel(infoR) : sourceErrorLabel(infoR)
+      },
+      {
+        key: 'proxycheck',
+        name: 'ProxyCheck.io',
+        href: 'https://proxycheck.io/',
+        role: 'VPN, proxy & risk checks',
+        state: pcOk ? 'ok' : 'failed',
+        meta: pcOk ? `${msLabel(proxyR)} · via relay` : `${sourceErrorLabel(proxyR)} · via relay`
       },
       {
         key: 'ipwho',
@@ -773,6 +1039,8 @@
     const raw = {
       ipquery: iqOk ? ipqueryR.value : null,
       ipwho: whOk ? ipwhoR.value : null,
+      ipinfo: infoOk ? infoR.value : null,
+      proxycheck: pcOk ? { relay: proxyR.value.relay, response: proxyR.value.data } : null,
       rdapNetwork: rdapR.ok ? rdapR.value : null,
       rdapAutnum: autnumR && autnumR.ok ? autnumR.value : null,
       reverseDns: ptrR.ok ? ptrR.value : null,
@@ -812,7 +1080,7 @@
     const risk = security.risk;
     const badges = [`<span class="badge">${parsed.family === 4 ? 'IPv4' : 'IPv6'}</span>`];
     if (security.tor === true) badges.push('<span class="badge badge--danger">Tor exit</span>');
-    if (security.vpn === true) badges.push('<span class="badge badge--elevated">VPN flagged</span>');
+    if (security.vpn === true) badges.push(`<span class="badge badge--elevated">VPN${security.vpnService ? ` · ${esc(security.vpnService)}` : ' flagged'}</span>`);
     if (security.proxy === true) badges.push('<span class="badge badge--elevated">Proxy flagged</span>');
     if (security.datacenter === true) badges.push('<span class="badge">Datacenter</span>');
     if (security.mobile === true) badges.push('<span class="badge">Mobile</span>');
@@ -849,7 +1117,7 @@
         <div><dt>Location</dt><dd>${val(place)}</dd></div>
         <div><dt>Network</dt><dd>${val(networkFact)}</dd></div>
         <div><dt>Route</dt><dd${network.bgpPrefix ? ' class="mono-inline"' : ''}>${val(routeFact)}</dd></div>
-        <div><dt>Risk</dt><dd><span class="tone tone--${risk.badge}">${esc(riskText)}</span></dd></div>
+        <div><dt>Risk score</dt><dd><span class="tone tone--${risk.badge}">${esc(riskText)}</span></dd></div>
       </dl>
     </article>`;
   }
@@ -861,15 +1129,17 @@
     const risk = security.risk;
     const hasScore = security.score !== null;
     const signals = [
-      { name: 'VPN', state: security.vpn, on: 'Flagged', off: 'Not flagged', tone: 'alert' },
-      { name: 'Proxy', state: security.proxy, on: 'Flagged', off: 'Not flagged', tone: 'alert' },
-      { name: 'Tor', state: security.tor, on: 'Exit node', off: 'Not listed', tone: 'danger' },
-      { name: 'Datacenter', state: security.datacenter, on: 'Yes', off: 'No', tone: 'info' }
+      { key: 'vpn', name: 'VPN', state: security.vpn, on: security.vpnService || 'Flagged', off: 'Not flagged', tone: 'alert' },
+      { key: 'proxy', name: 'Proxy', state: security.proxy, on: 'Flagged', off: 'Not flagged', tone: 'alert' },
+      { key: 'tor', name: 'Tor', state: security.tor, on: 'Exit node', off: 'Not listed', tone: 'danger' },
+      { key: 'datacenter', name: 'Datacenter', state: security.datacenter, on: 'Yes', off: 'No', tone: 'info' }
     ];
     const signalHtml = signals.map((signal) => {
       const stateClass = signal.state === true ? `signal--on signal--${signal.tone}` : signal.state === false ? 'signal--off' : 'signal--unknown';
       const text = signal.state === true ? signal.on : signal.state === false ? signal.off : 'Unknown';
-      return `<li class="signal ${stateClass}"><span class="signal__head"><span class="signal__dot" aria-hidden="true"></span>${esc(signal.name)}</span><span class="signal__value">${esc(text)}</span></li>`;
+      const sources = security.flaggedBy && security.flaggedBy[signal.key] ? security.flaggedBy[signal.key] : [];
+      const title = sources.length ? ` title="Flagged by ${esc(sources.join(', '))}"` : '';
+      return `<li class="signal ${stateClass}"${title}><span class="signal__head"><span class="signal__dot" aria-hidden="true"></span>${esc(signal.name)}</span><span class="signal__value">${esc(text)}</span></li>`;
     }).join('');
 
     return `<article class="card info-card">
@@ -879,15 +1149,15 @@
           <h3 class="card__title">Risk signals.</h3>
           <p class="risk-caption">
             <span class="badge badge--${risk.badge}">${esc(risk.label)}</span>
-            <span class="risk-caption__text">${hasScore ? `Score ${security.score} of 100` : 'No score returned'}</span>
+            <span class="risk-caption__text">${hasScore ? `Risk score ${security.score}/100` : 'No score'}</span>
           </p>
         </div>
-        <div class="risk-dial risk-dial--${risk.tone}" style="--score:${hasScore ? security.score : 0}" role="img" aria-label="${esc(risk.label)}${hasScore ? `, score ${security.score} out of 100` : ''}">
+        <div class="risk-dial risk-dial--${risk.tone}" style="--score:${hasScore ? security.score : 0}" role="img" aria-label="${esc(risk.label)}${hasScore ? `, risk score ${security.score} out of 100` : ''}">
           <span class="risk-dial__inner"><span class="risk-dial__num">${hasScore ? esc(security.score) : '—'}</span>${hasScore ? '<span class="risk-dial__den">/100</span>' : ''}</span>
         </div>
       </header>
       <ul class="signals" aria-label="Security signals">${signalHtml}</ul>
-      <p class="card__note">VPN and proxy flags are estimates from network data; they can be wrong. Tor is checked against the public Tor Project exit list.${security.torListStale ? ` The exit list is old${security.torListUpdated ? ` (last updated ${esc(formatDateOnly(security.torListUpdated))})` : ''}; treat the Tor flag with extra care.` : ''}</p>
+      ${security.torListStale ? `<p class="card__note">Tor exit list is old${security.torListUpdated ? ` (last updated ${esc(formatDateOnly(security.torListUpdated))})` : ''}; the Tor signal may be incomplete.</p>` : ''}
     </article>`;
   }
 
@@ -923,7 +1193,6 @@
         </div>
       </header>
       <dl class="field-grid">${fields}</dl>
-      <p class="card__note">Location is approximate${location.coordsSource ? ` and comes from ${esc(location.coordsSource)}` : ''}. It can name the wrong city for VPNs, mobile networks, and large hosting ranges.</p>
     </article>`;
   }
 
@@ -970,7 +1239,6 @@
         </div>
       </header>
       <dl class="field-grid">${fields}</dl>
-      <p class="card__note">BGP data comes from RIPE Stat and may lag. Reverse DNS comes from Google Public DNS. Connection details come from ipquery.io or ipwho.is.</p>
     </article>`;
   }
 
@@ -1048,7 +1316,6 @@
         </div>
       </header>
       ${body}
-      <p class="card__note">Registration data comes from the Regional Internet Registry through RDAP. Abuse contacts are published by the registry.</p>
     </article>`;
   }
 
@@ -1151,13 +1418,11 @@
           <span class="badge map-badge">Unavailable</span>
         </header>
         <div class="map-empty">No coordinates were returned for this address.</div>
-        <p class="card__note">The location sources did not return a point for this IP.</p>
       </article>`;
       return;
     }
     const coords = formatCoords(location.latitude, location.longitude);
     const place = joinParts([location.city, location.region, location.country], ', ') || 'an unknown place';
-    const level = location.city ? 'city-level' : location.region ? 'region-level' : 'country-level';
     const lat = location.latitude.toFixed(5);
     const lon = location.longitude.toFixed(5);
     const osmUrl = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=11/${lat}/${lon}`;
@@ -1171,7 +1436,6 @@
         <div class="map-coords"><span class="mono-label">Coordinates</span><span class="map-coords__value">${esc(coords)}</span></div>
         <a class="map-link" href="${esc(osmUrl)}" target="_blank" rel="noopener noreferrer">Open map <span aria-hidden="true">↗</span></a>
       </div>
-      <p class="card__note">Approximate ${esc(level)} estimate. A VPN, mobile network, or hosting range can place this point far from the device.</p>
     </article>`;
     initMap(location.latitude, location.longitude, rec);
   }
@@ -1197,7 +1461,6 @@
         <p class="sources__time mono-label">Checked ${esc(formatDateTime(rec.checkedAt))}</p>
       </header>
       <ul class="sources-list">${items}</ul>
-      <p class="card__note">Queries go from your browser to these services. Nothing is stored on this site.</p>
     </section>`;
   }
 
@@ -1382,7 +1645,7 @@
 
     if (!parsed) {
       const message = value
-        ? 'That does not look like a valid IP address. Use IPv4 like 8.8.8.8 or IPv6 like 2001:4860:4860::8888.'
+        ? 'Enter a valid IPv4 or IPv6 address, like 8.8.8.8.'
         : 'Enter an IP address to look up.';
       const hadActive = Boolean(activeLookup);
       const wasLoading = Boolean(loadingPanel && !loadingPanel.hidden);

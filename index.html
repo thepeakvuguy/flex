@@ -16,10 +16,10 @@
   <link rel="preload" href="fonts/sf-pro-text-medium.woff2" as="font" type="font/woff2" crossorigin>
   <script>document.documentElement.classList.add('js');</script>
   <link rel="stylesheet" href="assets/vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="styles.css?v=40">
+  <link rel="stylesheet" href="styles.css?v=41">
   <script src="assets/vendor/leaflet/leaflet.js" defer></script>
-  <script src="ascii.js?v=1" defer></script>
-  <script src="main.js?v=38" defer></script>
+  <script src="ascii.js?v=2" defer></script>
+  <script src="main.js?v=40" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -36,8 +36,7 @@
       </a>
       <nav class="topbar__nav" aria-label="Page sections">
         <a href="#lookup">Lookup</a>
-        <a href="#method">Method</a>
-        <a href="#sources">Sources</a>
+        <a href="#results">Readout</a>
       </nav>
       <button class="topbar__cta" type="button" data-use-my-ip>Use my IP <span aria-hidden="true">↗</span></button>
     </div>
@@ -45,6 +44,9 @@
 
   <main id="main">
     <section class="hero" id="lookup" aria-labelledby="hero-title">
+      <canvas class="hero__ascii" id="hero-ascii" aria-hidden="true"></canvas>
+      <div class="hero__veil" aria-hidden="true"></div>
+
       <div class="hero__inner">
         <p class="eyebrow eyebrow--hero">
           <span class="eyebrow__num">[ FLEX / IP LOOKUP ]</span>
@@ -57,7 +59,7 @@
           <canvas aria-hidden="true"></canvas>
         </div>
         <p class="sr-only">Lookup.</p>
-        <p class="hero__lede">See where a public IP address says it is, who runs the network, and what the security signals show. One search, no noise.</p>
+        <p class="hero__lede">Location, network, registration, and security signals for any public IP.</p>
 
         <form class="lookup" id="lookup-form" novalidate autocomplete="off" aria-describedby="lookup-hint lookup-error">
           <label class="sr-only" for="ip-input">Public IP address</label>
@@ -76,7 +78,7 @@
           <button class="chip chip--action" type="button" data-use-my-ip>Use my IP <span aria-hidden="true">→</span></button>
         </div>
 
-        <p class="lookup__hint" id="lookup-hint">Public IPv4 or IPv6 addresses only. No sign-in.</p>
+        <p class="lookup__hint" id="lookup-hint">Public IPv4 or IPv6 only.</p>
         <p class="lookup__error" id="lookup-error" role="alert" hidden></p>
         <p class="sr-only" id="lookup-live" role="status" aria-live="polite"></p>
       </div>
@@ -88,7 +90,6 @@
           <p class="eyebrow"><span class="eyebrow__num">[ 01 ]</span> The readout</p>
           <h2 class="section__title" id="results-title">Look <span class="accent">closer.</span></h2>
         </div>
-        <p class="results__intro">Location, ownership, registration, and risk come from different places. This is the full picture they return, with the gaps left visible.</p>
       </div>
 
       <noscript>
@@ -144,104 +145,6 @@
       </div>
     </section>
 
-    <section class="section method" id="method" aria-labelledby="method-title">
-      <div class="method__head reveal">
-        <div>
-          <p class="eyebrow"><span class="eyebrow__num">[ 02 ]</span> How to read it</p>
-          <h2 class="section__title" id="method-title">Signals, not<br><span class="accent">certainties.</span></h2>
-        </div>
-        <p class="section__lead">An IP address is a routing label, not a person. Use the readout as a lead, not a verdict.</p>
-      </div>
-
-      <div class="method__grid">
-        <article class="card method-card reveal">
-          <p class="mono-label">[ 01 / LOCATION ]</p>
-          <h3 class="card__title">It points to an area.</h3>
-          <p>Geolocation maps a network to a likely place, not a doorstep. City and coordinates can be off by many kilometres. VPNs, mobile carriers, and hosting ranges often land near the provider&rsquo;s hub.</p>
-          <p class="method-card__foot">[ APPROXIMATE · NOT AN EXACT ADDRESS ]</p>
-        </article>
-        <article class="card method-card reveal" style="--reveal-delay:80ms">
-          <p class="mono-label">[ 02 / VPN &amp; PROXY ]</p>
-          <h3 class="card__title">Flags are estimates.</h3>
-          <p>VPN and proxy labels come from network data and provider scoring. They are useful hints, not proof. A false flag or a missed VPN is always possible.</p>
-          <p class="method-card__foot">[ LIKELY · NOT PROVEN ]</p>
-        </article>
-        <article class="card method-card reveal" style="--reveal-delay:160ms">
-          <p class="mono-label">[ 03 / TOR ]</p>
-          <h3 class="card__title">Exits are public.</h3>
-          <p>Tor exit relays are published by the Tor Project and checked against that list. Bridges and private relays are not listed, so &ldquo;not listed&rdquo; does not prove Tor is not in use.</p>
-          <p class="method-card__foot">[ PUBLIC EXIT LIST · CACHED ]</p>
-        </article>
-      </div>
-    </section>
-
-    <section class="section sources" id="sources" aria-labelledby="sources-title">
-      <div class="sources__grid">
-        <div class="sources__copy reveal">
-          <p class="eyebrow"><span class="eyebrow__num">[ 03 ]</span> Sources &amp; privacy</p>
-          <h2 class="section__title" id="sources-title">Public data.<br><span class="accent">Clear limits.</span></h2>
-          <p class="section__lead">Every lookup runs in your browser. There is no account and no saved history on this site.</p>
-          <p class="section__body">Your browser asks each source directly, so those services see the address you look up. Use the readout with that in mind, and check the original registry when a detail matters.</p>
-          <div class="source-notes">
-            <p><span class="mono-label">[ USE MY IP ]</span> Asks ipify.org for your public address first, then runs the same lookup.</p>
-            <p><span class="mono-label">[ MAPS ]</span> OpenStreetMap data, drawn with Leaflet and toned to match the dark theme.</p>
-            <p><span class="mono-label">[ TOR LIST ]</span> Uses a bundled copy of the public Tor Project exit list. The readout flags it once it is more than two weeks old.</p>
-          </div>
-        </div>
-
-        <ul class="source-table reveal" aria-label="Data sources">
-          <li>
-            <span class="source-table__idx">01</span>
-            <span class="source-table__body">
-              <a href="https://ipquery.io/" target="_blank" rel="noopener noreferrer">ipquery.io <span aria-hidden="true">↗</span></a>
-              <span>Approximate location, network details, and risk flags</span>
-            </span>
-          </li>
-          <li>
-            <span class="source-table__idx">02</span>
-            <span class="source-table__body">
-              <a href="https://ipwho.is/" target="_blank" rel="noopener noreferrer">ipwho.is <span aria-hidden="true">↗</span></a>
-              <span>Backup location, continent, domain, and connection type</span>
-            </span>
-          </li>
-          <li>
-            <span class="source-table__idx">03</span>
-            <span class="source-table__body">
-              <a href="https://stat.ripe.net/" target="_blank" rel="noopener noreferrer">RIPE Stat <span aria-hidden="true">↗</span></a>
-              <span>BGP prefix, route state, and ASN holder</span>
-            </span>
-          </li>
-          <li>
-            <span class="source-table__idx">04</span>
-            <span class="source-table__body">
-              <a href="https://rdap.org/" target="_blank" rel="noopener noreferrer">RDAP <span aria-hidden="true">↗</span></a>
-              <span>Network registration, handles, dates, and abuse contact</span>
-            </span>
-          </li>
-          <li>
-            <span class="source-table__idx">05</span>
-            <span class="source-table__body">
-              <a href="https://developers.google.com/speed/public-dns/docs/doh" target="_blank" rel="noopener noreferrer">Google Public DNS <span aria-hidden="true">↗</span></a>
-              <span>Reverse DNS records for the address</span>
-            </span>
-          </li>
-          <li>
-            <span class="source-table__idx">06</span>
-            <span class="source-table__body">
-              <a href="https://check.torproject.org/torbulkexitlist" target="_blank" rel="noopener noreferrer">Tor Project <span aria-hidden="true">↗</span></a>
-              <span>Public Tor exit relay list</span>
-            </span>
-          </li>
-          <li>
-            <span class="source-table__idx">07</span>
-            <span class="source-table__body">
-              <a href="https://www.ipify.org/" target="_blank" rel="noopener noreferrer">ipify.org <span aria-hidden="true">↗</span></a>
-              <span>Your public IP, only when you press &ldquo;Use my IP&rdquo;</span>
-            </span>
-          </li>
-        </ul>
-      </div>
-    </section>
   </main>
 
   <footer class="site-footer">
@@ -257,8 +160,7 @@
         </a>
         <nav class="site-footer__nav" aria-label="Footer">
           <a href="#lookup">Lookup</a>
-          <a href="#method">Method</a>
-          <a href="#sources">Sources</a>
+          <a href="#results">Readout</a>
         </nav>
         <p class="site-footer__meta">© 2026 flex</p>
       </div>
