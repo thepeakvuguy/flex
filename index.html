@@ -4,23 +4,29 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#05080f">
-  <meta name="description" content="flex — a better way. Less friction. More flow. A study in calm motion and ASCII type.">
-  <title>flex — A better way</title>
+  <meta name="description" content="flex IP Lookup — see the approximate location, network owner, route, registration, and VPN, proxy, or Tor signals for any public IP address.">
+  <meta property="og:title" content="flex — IP Lookup">
+  <meta property="og:description" content="See where a public IP address says it is, who runs the network, and what the security signals show.">
+  <meta property="og:type" content="website">
+  <title>flex — IP Lookup</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preload" href="fonts/dm-sans-medium.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/sf-pro-text-regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/sf-pro-display-regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/sf-pro-text-medium.woff2" as="font" type="font/woff2" crossorigin>
   <script>document.documentElement.classList.add('js');</script>
-  <link rel="stylesheet" href="styles.css?v=35">
-  <script src="main.js?v=33" defer></script>
+  <link rel="stylesheet" href="assets/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="styles.css?v=40">
+  <script src="assets/vendor/leaflet/leaflet.js" defer></script>
+  <script src="ascii.js?v=1" defer></script>
+  <script src="main.js?v=38" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
 
   <header class="topbar" id="topbar">
     <div class="topbar__pill">
-      <a class="brand" href="#hero" aria-label="flex, back to top">
+      <a class="brand" href="#lookup" aria-label="flex, back to top">
         <svg class="brand__icon" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12.409 13.017A5 5 0 0 1 22 15c0 3.866-4 7-9 7c-4.077 0-8.153-.82-10.371-2.462c-.426-.316-.631-.832-.62-1.362C2.118 12.723 2.627 2 10 2a3 3 0 0 1 3 3a2 2 0 0 1-2 2c-1.105 0-1.64-.444-2-1"/>
           <path d="M15 14a5 5 0 0 0-7.584 2"/>
@@ -29,243 +35,211 @@
         <span>flex</span>
       </a>
       <nav class="topbar__nav" aria-label="Page sections">
-        <a href="#idea">Idea</a>
-        <a href="#shift">Shift</a>
-        <a href="#form">Form</a>
-        <a href="#playground">Playground</a>
+        <a href="#lookup">Lookup</a>
+        <a href="#method">Method</a>
+        <a href="#sources">Sources</a>
       </nav>
-      <a class="topbar__cta" href="#playground">Try the type <span aria-hidden="true">↗</span></a>
+      <button class="topbar__cta" type="button" data-use-my-ip>Use my IP <span aria-hidden="true">↗</span></button>
     </div>
   </header>
 
   <main id="main">
-    <section class="hero" id="hero" aria-labelledby="hero-title">
-      <canvas class="hero__ascii" id="hero-ascii" aria-hidden="true"></canvas>
-      <div class="hero__veil" aria-hidden="true"></div>
-
+    <section class="hero" id="lookup" aria-labelledby="hero-title">
       <div class="hero__inner">
         <p class="eyebrow eyebrow--hero">
-          <span class="eyebrow__num">[ FLEX ]</span>
-          <span>A better way</span>
+          <span class="eyebrow__num">[ FLEX / IP LOOKUP ]</span>
+          <span>Public network intelligence</span>
           <span class="eyebrow__num">— 2026</span>
         </p>
-        <h1 class="hero__title" id="hero-title">A better way</h1>
+        <h1 class="hero__title" id="hero-title">Know the <span class="accent">address.</span></h1>
         <div class="hero__rotator ascii-word ascii-word--box" id="hero-rotator" aria-hidden="true">
-          <span class="ascii-word__fallback">flow.</span>
+          <span class="ascii-word__fallback">lookup.</span>
           <canvas aria-hidden="true"></canvas>
         </div>
-        <p class="sr-only">Flow. Bend. Settle. Ease.</p>
-        <p class="hero__lede">Less friction. More flow. A new shape for the everyday.</p>
-        <div class="hero__actions">
-          <a class="btn btn--light" href="#idea">See it bend <span class="btn__arrow" aria-hidden="true">↓</span></a>
-          <a class="btn btn--ghost" href="#playground">Try the ASCII type</a>
-        </div>
-      </div>
+        <p class="sr-only">Lookup.</p>
+        <p class="hero__lede">See where a public IP address says it is, who runs the network, and what the security signals show. One search, no noise.</p>
 
-      <a class="hero__cue" href="#idea" aria-label="Scroll to The idea">
-        <span class="hero__cue-text">Scroll to unfold</span>
-        <span class="hero__cue-line" aria-hidden="true"><span class="hero__cue-dot"></span></span>
-      </a>
-      <div class="hero__meta" aria-hidden="true">
-        <span>LIVE ASCII — 30 FPS</span>
-        <span>SCROLL / 001</span>
-      </div>
-    </section>
-
-    <div class="ticker" aria-label="flex principles">
-      <div class="ticker__track">
-        <ul class="ticker__group">
-          <li><span>Less friction</span><span class="ticker__mark">[ 01 ]</span></li>
-          <li><span>More flow</span><span class="ticker__mark">[ 02 ]</span></li>
-          <li><span>Built to bend</span><span class="ticker__mark">[ 03 ]</span></li>
-          <li><span>ASCII in motion</span><span class="ticker__mark">[ 04 ]</span></li>
-          <li><span>Made to settle</span><span class="ticker__mark">[ 05 ]</span></li>
-        </ul>
-        <ul class="ticker__group" aria-hidden="true">
-          <li><span>Less friction</span><span class="ticker__mark">[ 01 ]</span></li>
-          <li><span>More flow</span><span class="ticker__mark">[ 02 ]</span></li>
-          <li><span>Built to bend</span><span class="ticker__mark">[ 03 ]</span></li>
-          <li><span>ASCII in motion</span><span class="ticker__mark">[ 04 ]</span></li>
-          <li><span>Made to settle</span><span class="ticker__mark">[ 05 ]</span></li>
-        </ul>
-      </div>
-    </div>
-
-    <section class="section idea" id="idea" aria-labelledby="idea-title">
-      <div class="idea__grid">
-        <div class="idea__copy reveal">
-          <p class="eyebrow"><span class="eyebrow__num">[ 01 ]</span> The idea</p>
-          <h2 class="section__title" id="idea-title">Less friction.<br>More flow.</h2>
-          <p class="section__lead">A better way does not ask for more effort. It takes the weight off.</p>
-          <p class="section__body">flex makes the next step feel natural. One clear motion. Nothing in the way.</p>
-          <ul class="specs" aria-label="Principles">
-            <li><span class="specs__key">[ Motion ]</span><span class="specs__val">One clear path. No extra steps.</span></li>
-            <li><span class="specs__key">[ Feel ]</span><span class="specs__val">Calm under the hand. Quick to settle.</span></li>
-            <li><span class="specs__key">[ Form ]</span><span class="specs__val">Soft where it bends. Strong where it counts.</span></li>
-          </ul>
-        </div>
-
-        <div class="bend-card reveal" style="--reveal-delay:100ms">
-          <div class="bend-card__top">
-            <span class="mono-label">ASCII ribbon</span>
-            <span class="mono-label bend-card__state" id="bend-state">Rest</span>
-          </div>
-          <canvas class="bend-card__canvas" id="bend-canvas" tabindex="0" role="slider" aria-label="Bend the ASCII ribbon" aria-orientation="vertical" aria-valuemin="-1" aria-valuemax="1" aria-valuenow="0" aria-valuetext="Resting"></canvas>
-          <pre class="ascii-art bend-card__fallback" aria-hidden="true">                                       -
-         -=*#%#*+=-               =#%@%*
-    :=*##*+=-  :-+*%%*=        +#%*=
---*#*=:               +%@*- =##+
-#*=                      =*%#=
-  +%%+                =*#+: -+**+-
-     =#%%*=:   :-=+***+:       :+##*+=-
-        :=+*#%%#*+=-                =+**</pre>
-          <span class="bend-card__handle" id="bend-handle" aria-hidden="true"><i></i><i></i></span>
-          <div class="bend-card__bottom">
-            <span class="mono-label bend-card__hint">
-              <span class="bend-hint bend-hint--pointer">Drag to bend — or use ↑ ↓</span>
-              <span class="bend-hint bend-hint--touch">Pull ↕ to bend</span>
-            </span>
-            <span class="mono-label bend-card__readout" id="bend-readout">Curve 0.00</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="shift" id="shift" aria-labelledby="shift-title">
-      <div class="shift__inner reveal">
-        <p class="eyebrow eyebrow--center"><span class="eyebrow__num">[ 02 ]</span> The shift</p>
-        <h2 class="sr-only" id="shift-title">The shift</h2>
-        <blockquote class="shift__quote">
-          <p class="shift__pre">“A better way is not louder.<br>It is</p>
-          <p class="shift__word-line">
-            <span class="ascii-word ascii-word--display" id="smoother-word">
-              <span class="ascii-word__text">smoother.”</span>
-              <canvas aria-hidden="true"></canvas>
-            </span>
-          </p>
-        </blockquote>
-        <p class="shift__note" aria-hidden="true">[ Less noise — more feel ]</p>
-      </div>
-    </section>
-
-    <section class="section form" id="form" aria-labelledby="form-title">
-      <div class="form__head reveal">
-        <div>
-          <p class="eyebrow"><span class="eyebrow__num">[ 03 ]</span> The form</p>
-          <h2 class="section__title" id="form-title">Built to <span class="accent">bend.</span></h2>
-        </div>
-        <div class="form__intro">
-          <p class="section__lead">Strength with ease. A shape that moves where it is needed, then settles.</p>
-          <p class="section__body">That is the whole idea behind flex. Simple on the surface. Fluid underneath.</p>
-        </div>
-      </div>
-
-      <div class="cards">
-        <article class="card card--elastic reveal">
-          <div class="card__copy">
-            <p class="mono-label">[ 01 / Elastic ]</p>
-            <h3 class="card__title">Elastic by nature.</h3>
-            <p>One clear path. It moves with the moment, never against it.</p>
-          </div>
-          <pre class="ascii-art ascii-art--elastic" aria-hidden="true">                                       -
-         -=*#%#*+=-               =#%@%*
-    :=*##*+=-  :-+*%%*=        +#%*=
---*#*=:               +%@*- =##+
-#*=                      =*%#=
-  +%%+                =*#+: -+**+-
-     =#%%*=:   :-=+***+:       :+##*+=-
-        :=+*#%%#*+=-                =+**</pre>
-        </article>
-
-        <article class="card card--quiet reveal" style="--reveal-delay:80ms">
-          <div class="card__copy">
-            <p class="mono-label">[ 02 / Quiet ]</p>
-            <h3 class="card__title">Quiet by design.</h3>
-            <p>No noise. No extra steps. Just the part that matters, doing its work.</p>
-          </div>
-          <dl class="spec-list">
-            <div><dt>Motion</dt><dd>Spring, never snap</dd></div>
-            <div><dt>Noise</dt><dd>None</dd></div>
-            <div><dt>Settle</dt><dd>Every time</dd></div>
-          </dl>
-        </article>
-
-        <article class="card card--type reveal">
-          <div class="card__copy">
-            <p class="mono-label">[ 03 / ASCII ]</p>
-            <h3 class="card__title">Type with a pulse.</h3>
-            <p>DM Sans headlines, rebuilt from one grid of characters. Still real text. Still sharp.</p>
-          </div>
-          <div class="glyph-ramp" aria-hidden="true"><span>.,:~-=+x*svO08#%MW@</span></div>
-          <p class="mono-label glyph-note" aria-hidden="true">DM Sans → glyph atlas</p>
-        </article>
-
-        <article class="card card--settle reveal" style="--reveal-delay:80ms">
-          <div class="card__copy">
-            <p class="mono-label">[ 04 / Settle ]</p>
-            <h3 class="card__title">Made to settle.</h3>
-            <p>Bend it. Pull it. Let go. It always finds its way back to rest.</p>
-          </div>
-          <pre class="ascii-art ascii-art--settle" aria-hidden="true">=-                         -=+++**#%%%%#
-==+*#%@%%#****######*##%%%#+=-:
-                              ----------
-                :-=**#########*+====++**
-#####%%@%%##*###*+=-
-                     :----------:
-        -=+*#########*++====++******#%%%
-%###*##**+-:</pre>
-        </article>
-      </div>
-    </section>
-
-    <section class="section playground" id="playground" aria-labelledby="playground-title">
-      <div class="playground__head reveal">
-        <p class="eyebrow"><span class="eyebrow__num">[ 04 ]</span> The playground</p>
-        <h2 class="section__title" id="playground-title">Type it. Bend it.</h2>
-        <p class="section__lead">Write a word. Watch it turn into light and characters.</p>
-      </div>
-
-      <div class="playground__panel reveal" style="--reveal-delay:80ms">
-        <form class="playground__form" id="ascii-form" autocomplete="off">
-          <label class="sr-only" for="ascii-input">Type a word for the ASCII headline</label>
-          <span class="playground__prompt" aria-hidden="true">&gt;</span>
-          <input class="playground__input" id="ascii-input" name="word" type="text" value="flow" maxlength="14" placeholder="flow" spellcheck="false" autocapitalize="off" enterkeyhint="done" aria-describedby="ascii-hint">
-          <button class="btn btn--light playground__submit" type="submit">Render</button>
+        <form class="lookup" id="lookup-form" novalidate autocomplete="off" aria-describedby="lookup-hint lookup-error">
+          <label class="sr-only" for="ip-input">Public IP address</label>
+          <span class="lookup__prompt" aria-hidden="true">&gt;</span>
+          <input class="lookup__input" id="ip-input" name="ip" type="text" placeholder="8.8.8.8 or 2001:4860:4860::8888" maxlength="64" spellcheck="false" autocapitalize="off" autocorrect="off" enterkeyhint="go" inputmode="text" aria-describedby="lookup-hint lookup-error">
+          <button class="btn btn--light lookup__submit" type="submit" id="lookup-submit">Look up</button>
         </form>
 
-        <div class="playground__chips" role="group" aria-label="Suggested words">
-          <button class="chip is-active" type="button" data-word="flow">flow</button>
-          <button class="chip" type="button" data-word="bend">bend</button>
-          <button class="chip" type="button" data-word="settle">settle</button>
-          <button class="chip" type="button" data-word="ease">ease</button>
-          <button class="chip" type="button" data-word="flex">flex</button>
+        <div class="lookup__examples" aria-label="Example lookups">
+          <span class="mono-label lookup__try">Try</span>
+          <button class="chip" type="button" data-example-ip="1.1.1.1">1.1.1.1</button>
+          <button class="chip" type="button" data-example-ip="8.8.8.8">8.8.8.8</button>
+          <button class="chip" type="button" data-example-ip="2001:4860:4860::8888" aria-label="Try an IPv6 example: 2001:4860:4860::8888">IPv6</button>
+          <button class="chip" type="button" data-example-tor hidden>Tor exit</button>
+          <span class="lookup__sep" aria-hidden="true"></span>
+          <button class="chip chip--action" type="button" data-use-my-ip>Use my IP <span aria-hidden="true">→</span></button>
         </div>
 
-        <div class="playground__stage">
-          <div class="ascii-word ascii-word--box ascii-word--playground" id="playground-word" aria-hidden="true">
-            <span class="ascii-word__fallback">flow</span>
-            <canvas aria-hidden="true"></canvas>
-          </div>
-          <div class="playground__status" aria-hidden="true">
-            <span id="playground-status">ASCII / DM Sans → glyphs</span>
-            <span id="playground-meta">[ — × — ]</span>
-          </div>
-        </div>
-
-        <p class="playground__hint" id="ascii-hint">Up to 14 characters. Letters, numbers, and punctuation.</p>
-        <p class="sr-only" id="playground-live" aria-live="polite">Showing the word flow as ASCII art.</p>
+        <p class="lookup__hint" id="lookup-hint">Public IPv4 or IPv6 addresses only. No sign-in.</p>
+        <p class="lookup__error" id="lookup-error" role="alert" hidden></p>
+        <p class="sr-only" id="lookup-live" role="status" aria-live="polite"></p>
       </div>
     </section>
 
-    <section class="closing" id="start" aria-labelledby="closing-title">
-      <div class="closing__inner reveal">
-        <p class="eyebrow eyebrow--center"><span class="eyebrow__num">[ Next ]</span> A better way</p>
-        <h2 class="closing__title" id="closing-title">Let’s make<br>it <span class="accent">move.</span></h2>
-        <p class="closing__lede">One clear motion. Nothing in the way.</p>
-        <div class="closing__actions">
-          <a class="btn btn--light" href="#playground">Try the ASCII type <span class="btn__arrow" aria-hidden="true">↑</span></a>
-          <a class="btn btn--ghost" href="#hero">Back to top</a>
+    <section class="section results" id="results" aria-labelledby="results-title">
+      <div class="results__head reveal">
+        <div>
+          <p class="eyebrow"><span class="eyebrow__num">[ 01 ]</span> The readout</p>
+          <h2 class="section__title" id="results-title">Look <span class="accent">closer.</span></h2>
         </div>
+        <p class="results__intro">Location, ownership, registration, and risk come from different places. This is the full picture they return, with the gaps left visible.</p>
+      </div>
+
+      <noscript>
+        <div class="state-panel card">
+          <p class="mono-label">[ JAVASCRIPT NEEDED ]</p>
+          <h3 class="state-panel__title">Lookups run in your browser.</h3>
+          <p class="state-panel__text">Turn on JavaScript to query the IP data sources and draw the map.</p>
+        </div>
+      </noscript>
+
+      <div class="results__shell" id="results-shell" aria-busy="false">
+        <div class="state-panel card" id="result-loading" hidden>
+          <div class="state-panel__top">
+            <p class="mono-label">[ QUERYING SOURCES ]</p>
+            <span class="loader-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          </div>
+          <h3 class="state-panel__title">Reading <span class="state-panel__ip" id="loading-ip">8.8.8.8</span></h3>
+          <p class="state-panel__text">Checking location, route, registry, and risk signals.</p>
+          <div class="skeleton-grid" aria-hidden="true">
+            <span class="skeleton skeleton--tall"></span>
+            <span class="skeleton"></span>
+            <span class="skeleton"></span>
+            <span class="skeleton skeleton--wide"></span>
+          </div>
+        </div>
+
+        <div class="state-panel card state-panel--error" id="result-error" role="alert" hidden>
+          <p class="mono-label" id="error-label">[ LOOKUP FAILED ]</p>
+          <h3 class="state-panel__title" id="error-title">No readout yet.</h3>
+          <p class="state-panel__text" id="error-text">Enter a public IP address to begin.</p>
+          <div class="state-panel__actions">
+            <button class="btn btn--light btn--small" type="button" id="retry-button" data-action="retry">Try again</button>
+            <button class="btn btn--ghost btn--small" type="button" data-focus-input>Change IP</button>
+          </div>
+        </div>
+
+        <div class="result" id="result" hidden>
+          <div id="summary-slot"></div>
+          <div class="result__grid">
+            <aside class="result__side" aria-label="Map">
+              <div id="map-slot"></div>
+            </aside>
+            <div class="result__main">
+              <div id="security-slot"></div>
+              <div id="location-slot"></div>
+              <div id="network-slot"></div>
+              <div id="registration-slot"></div>
+              <div id="raw-slot"></div>
+            </div>
+          </div>
+          <div id="sources-slot"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section method" id="method" aria-labelledby="method-title">
+      <div class="method__head reveal">
+        <div>
+          <p class="eyebrow"><span class="eyebrow__num">[ 02 ]</span> How to read it</p>
+          <h2 class="section__title" id="method-title">Signals, not<br><span class="accent">certainties.</span></h2>
+        </div>
+        <p class="section__lead">An IP address is a routing label, not a person. Use the readout as a lead, not a verdict.</p>
+      </div>
+
+      <div class="method__grid">
+        <article class="card method-card reveal">
+          <p class="mono-label">[ 01 / LOCATION ]</p>
+          <h3 class="card__title">It points to an area.</h3>
+          <p>Geolocation maps a network to a likely place, not a doorstep. City and coordinates can be off by many kilometres. VPNs, mobile carriers, and hosting ranges often land near the provider&rsquo;s hub.</p>
+          <p class="method-card__foot">[ APPROXIMATE · NOT AN EXACT ADDRESS ]</p>
+        </article>
+        <article class="card method-card reveal" style="--reveal-delay:80ms">
+          <p class="mono-label">[ 02 / VPN &amp; PROXY ]</p>
+          <h3 class="card__title">Flags are estimates.</h3>
+          <p>VPN and proxy labels come from network data and provider scoring. They are useful hints, not proof. A false flag or a missed VPN is always possible.</p>
+          <p class="method-card__foot">[ LIKELY · NOT PROVEN ]</p>
+        </article>
+        <article class="card method-card reveal" style="--reveal-delay:160ms">
+          <p class="mono-label">[ 03 / TOR ]</p>
+          <h3 class="card__title">Exits are public.</h3>
+          <p>Tor exit relays are published by the Tor Project and checked against that list. Bridges and private relays are not listed, so &ldquo;not listed&rdquo; does not prove Tor is not in use.</p>
+          <p class="method-card__foot">[ PUBLIC EXIT LIST · CACHED ]</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section sources" id="sources" aria-labelledby="sources-title">
+      <div class="sources__grid">
+        <div class="sources__copy reveal">
+          <p class="eyebrow"><span class="eyebrow__num">[ 03 ]</span> Sources &amp; privacy</p>
+          <h2 class="section__title" id="sources-title">Public data.<br><span class="accent">Clear limits.</span></h2>
+          <p class="section__lead">Every lookup runs in your browser. There is no account and no saved history on this site.</p>
+          <p class="section__body">Your browser asks each source directly, so those services see the address you look up. Use the readout with that in mind, and check the original registry when a detail matters.</p>
+          <div class="source-notes">
+            <p><span class="mono-label">[ USE MY IP ]</span> Asks ipify.org for your public address first, then runs the same lookup.</p>
+            <p><span class="mono-label">[ MAPS ]</span> OpenStreetMap data, drawn with Leaflet and toned to match the dark theme.</p>
+            <p><span class="mono-label">[ TOR LIST ]</span> Uses a bundled copy of the public Tor Project exit list. The readout flags it once it is more than two weeks old.</p>
+          </div>
+        </div>
+
+        <ul class="source-table reveal" aria-label="Data sources">
+          <li>
+            <span class="source-table__idx">01</span>
+            <span class="source-table__body">
+              <a href="https://ipquery.io/" target="_blank" rel="noopener noreferrer">ipquery.io <span aria-hidden="true">↗</span></a>
+              <span>Approximate location, network details, and risk flags</span>
+            </span>
+          </li>
+          <li>
+            <span class="source-table__idx">02</span>
+            <span class="source-table__body">
+              <a href="https://ipwho.is/" target="_blank" rel="noopener noreferrer">ipwho.is <span aria-hidden="true">↗</span></a>
+              <span>Backup location, continent, domain, and connection type</span>
+            </span>
+          </li>
+          <li>
+            <span class="source-table__idx">03</span>
+            <span class="source-table__body">
+              <a href="https://stat.ripe.net/" target="_blank" rel="noopener noreferrer">RIPE Stat <span aria-hidden="true">↗</span></a>
+              <span>BGP prefix, route state, and ASN holder</span>
+            </span>
+          </li>
+          <li>
+            <span class="source-table__idx">04</span>
+            <span class="source-table__body">
+              <a href="https://rdap.org/" target="_blank" rel="noopener noreferrer">RDAP <span aria-hidden="true">↗</span></a>
+              <span>Network registration, handles, dates, and abuse contact</span>
+            </span>
+          </li>
+          <li>
+            <span class="source-table__idx">05</span>
+            <span class="source-table__body">
+              <a href="https://developers.google.com/speed/public-dns/docs/doh" target="_blank" rel="noopener noreferrer">Google Public DNS <span aria-hidden="true">↗</span></a>
+              <span>Reverse DNS records for the address</span>
+            </span>
+          </li>
+          <li>
+            <span class="source-table__idx">06</span>
+            <span class="source-table__body">
+              <a href="https://check.torproject.org/torbulkexitlist" target="_blank" rel="noopener noreferrer">Tor Project <span aria-hidden="true">↗</span></a>
+              <span>Public Tor exit relay list</span>
+            </span>
+          </li>
+          <li>
+            <span class="source-table__idx">07</span>
+            <span class="source-table__body">
+              <a href="https://www.ipify.org/" target="_blank" rel="noopener noreferrer">ipify.org <span aria-hidden="true">↗</span></a>
+              <span>Your public IP, only when you press &ldquo;Use my IP&rdquo;</span>
+            </span>
+          </li>
+        </ul>
       </div>
     </section>
   </main>
@@ -273,7 +247,7 @@
   <footer class="site-footer">
     <div class="site-footer__inner">
       <div class="site-footer__top">
-        <a class="brand brand--footer" href="#hero" aria-label="flex, back to top">
+        <a class="brand brand--footer" href="#lookup" aria-label="flex, back to top">
           <svg class="brand__icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12.409 13.017A5 5 0 0 1 22 15c0 3.866-4 7-9 7c-4.077 0-8.153-.82-10.371-2.462c-.426-.316-.631-.832-.62-1.362C2.118 12.723 2.627 2 10 2a3 3 0 0 1 3 3a2 2 0 0 1-2 2c-1.105 0-1.64-.444-2-1"/>
             <path d="M15 14a5 5 0 0 0-7.584 2"/>
@@ -282,10 +256,9 @@
           <span>flex</span>
         </a>
         <nav class="site-footer__nav" aria-label="Footer">
-          <a href="#idea">The idea</a>
-          <a href="#shift">The shift</a>
-          <a href="#form">The form</a>
-          <a href="#playground">Playground</a>
+          <a href="#lookup">Lookup</a>
+          <a href="#method">Method</a>
+          <a href="#sources">Sources</a>
         </nav>
         <p class="site-footer__meta">© 2026 flex</p>
       </div>
@@ -311,5 +284,7 @@
       </div>
     </div>
   </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

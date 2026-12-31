@@ -1,29 +1,33 @@
 (() => {
   'use strict';
 
-  const reduceQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const reduced = reduceQuery.matches;
-  const html = document.documentElement;
-  const TAU = Math.PI * 2;
-  const GLYPH_STACK = 'ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
-  const ALPHABET = '.,:~-=+x*svO08#%MW@';
-  const PALETTE = ['#4e6280', '#617896', '#7990ad', '#91a7c2', '#aac0d8', '#c4d6ea', '#deebf8', '#f3f8ff'];
-
-  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-  const smoothstep = (a, b, value) => {
-    const t = clamp((value - a) / (b - a), 0, 1);
-    return t * t * (3 - 2 * t);
-  };
-  const fract = (value) => value - Math.floor(value);
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  function debounce(fn, wait) {
-    let timer = 0;
-    return (...args) => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => fn(...args), wait);
-    };
+  /* ---------- ASCII wordmarks ---------- */
+
+  const Ascii = window.FlexAscii;
+  if (Ascii) {
+    const heroWord = $('#hero-rotator');
+    if (heroWord) {
+      new Ascii.AsciiHeadline(heroWord, {
+        box: true,
+        boxFill: 0.62,
+        wave: 0.62,
+        introDuration: 900,
+        reduced: Ascii.reduced
+      });
+    }
+    const footerWord = $('#footer-word');
+    if (footerWord) {
+      // Keep the footer word fixed while its glyphs keep changing.
+      new Ascii.AsciiHeadline(footerWord, {
+        fixedWord: true,
+        reduced: Ascii.reduced
+      });
+    }
   }
 
   /* ---------- Top bar ---------- */
@@ -40,1394 +44,1524 @@
 
   const revealItems = $$('.reveal');
   if (!reduced && 'IntersectionObserver' in window && revealItems.length) {
-    html.classList.add('motion-ready');
-    const revealObserver = new IntersectionObserver(
-      (entries, observer) => {
-        entries.forEach((entry) => {
-          if (!entry.isIntersecting) return;
-          entry.target.classList.add('is-visible');
-          observer.unobserve(entry.target);
-        });
-      },
-      { threshold: 0.12, rootMargin: '0px 0px -6% 0px' }
-    );
+    document.documentElement.classList.add('motion-ready');
+    const revealObserver = new IntersectionObserver((entries, observer) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        entry.target.classList.add('is-visible');
+        observer.unobserve(entry.target);
+      });
+    }, { threshold: 0.12, rootMargin: '0px 0px -6% 0px' });
     revealItems.forEach((item) => revealObserver.observe(item));
   }
 
-  /* ---------- Shared ASCII rasterisation ---------- */
+  /* ---------- Small helpers ---------- */
 
-  function buildGlyphAtlas(cellW, cellH, dpr) {
-    const swCss = cellW * 1.8;
-    const shCss = cellH * 1.56;
-    const swDev = Math.max(2, Math.ceil(swCss * dpr));
-    const shDev = Math.max(2, Math.ceil(shCss * dpr));
-    const atlas = document.createElement('canvas');
-    atlas.width = swDev * ALPHABET.length;
-    atlas.height = shDev * PALETTE.length;
-    const brush = atlas.getContext('2d');
-    if (brush) {
-      brush.textAlign = 'center';
-      brush.textBaseline = 'middle';
-      brush.font = `700 ${Math.max(4, Math.round(cellH * 1.22 * dpr))}px ${GLYPH_STACK}`;
-      for (let p = 0; p < PALETTE.length; p += 1) {
-        brush.fillStyle = PALETTE[p];
-        for (let a = 0; a < ALPHABET.length; a += 1) {
-          brush.fillText(ALPHABET[a], (a + 0.5) * swDev, (p + 0.52) * shDev, swDev * 0.94);
+  const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ESC_MAP[ch]);
+  }
+
+  function first(...values) {
+    for (const value of values) {
+      if (value === undefined || value === null) continue;
+      if (typeof value === 'string' && value.trim() === '') continue;
+      return value;
+    }
+    return null;
+  }
+
+  function numOrNull(value) {
+    if (value === null || value === undefined || value === '') return null;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (typeof value === 'string' && value.trim() !== '') {
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  }
+
+  function validCoords(lat, lon) {
+    return Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+  }
+
+  function joinParts(parts, separator = ' · ') {
+    return parts.filter((part) => part !== null && part !== undefined && String(part).trim() !== '').join(separator);
+  }
+
+  function titleCase(value) {
+    const text = String(value == null ? '' : value).trim();
+    if (!text) return '';
+    if (text === text.toUpperCase()) {
+      return text.split(/\s+/).map((word) => {
+        if (/^[A-Z0-9]{1,3}$/.test(word) && /[A-Z]/.test(word)) return word;
+        return word.charAt(0) + word.slice(1).toLowerCase();
+      }).join(' ');
+    }
+    return text.charAt(0).toUpperCase() + text.slice(1).toLowerCase();
+  }
+
+  function extractAsnNumber(...values) {
+    for (const value of values) {
+      if (typeof value === 'number' && Number.isInteger(value) && value > 0) return value;
+      if (typeof value === 'string') {
+        const match = /^(?:AS)?\s*(\d+)$/i.exec(value.trim());
+        if (match) {
+          const parsed = Number(match[1]);
+          if (Number.isInteger(parsed) && parsed > 0 && parsed <= 4294967295) return parsed;
         }
       }
     }
-    return { atlas, swCss, shCss, swDev, shDev };
+    return null;
   }
 
-  // Set a word in DM Sans on a 5x mask per grid cell and return its alpha data.
-  function rasteriseWordMask(word, options) {
-    const { cols, rows, W, H, fontSizeCss, family, weight, letterSpacing, box, boxFill } = options;
-    const m = document.createElement('canvas');
-    m.width = cols * 5;
-    m.height = rows * 5;
-    const g = m.getContext('2d', { willReadFrequently: true });
-    if (!g) return null;
+  function muted(text = 'Not available') {
+    return `<span class="muted">${esc(text)}</span>`;
+  }
 
-    g.fillStyle = '#ffffff';
-    g.textAlign = 'left';
-    g.textBaseline = 'alphabetic';
-    try {
-      g.letterSpacing = `${letterSpacing}px`;
-    } catch (error) { /* older canvas engines ignore letter spacing */ }
-    g.font = `${weight} 100px ${family}`;
+  function val(value, fallback = 'Not available') {
+    if (value === null || value === undefined || String(value).trim() === '') return muted(fallback);
+    return esc(value);
+  }
 
-    const metrics = g.measureText(word);
-    const ascent = Math.max(1, metrics.actualBoundingBoxAscent || 75);
-    const descent = Math.max(0, metrics.actualBoundingBoxDescent || 20);
-    const bboxLeft = metrics.actualBoundingBoxLeft || 0;
-    const bboxRight = metrics.actualBoundingBoxRight || metrics.width;
-    const bboxW = Math.max(1, bboxLeft + bboxRight);
-    const bboxH = Math.max(1, ascent + descent);
+  function field(label, value, options = {}) {
+    const content = (value === null || value === undefined || String(value).trim() === '')
+      ? muted(options.fallback || 'Not available')
+      : esc(value);
+    return `<div class="field${options.wide ? ' field--wide' : ''}"><dt>${esc(label)}</dt><dd${options.mono ? ' class="mono"' : ''}>${content}</dd></div>`;
+  }
 
-    let scaleX;
-    let scaleY;
-    if (box) {
-      // Fit by height, then shrink if a long word would pass the side margins.
-      // Scale X and Y separately so the word keeps its natural shape in CSS pixels.
-      const naturalAspect = bboxW / bboxH;
-      let hFrac = boxFill;
-      if (hFrac * (H / W) * naturalAspect > 0.92) {
-        hFrac = (0.92 * W) / (H * naturalAspect);
+  function fieldHTML(label, html, options = {}) {
+    const content = html === null || html === undefined || html === '' ? muted(options.fallback || 'Not available') : html;
+    const cls = options.cls || (options.mono ? 'mono' : '');
+    return `<div class="field${options.wide ? ' field--wide' : ''}"><dt>${esc(label)}</dt><dd${cls ? ` class="${cls}"` : ''}>${content}</dd></div>`;
+  }
+
+  /* ---------- IP parsing ---------- */
+
+  function parseIPv4(value) {
+    const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
+    if (!match) return null;
+    const parts = match.slice(1);
+    if (parts.some((part) => (part.length > 1 && part[0] === '0') || Number(part) > 255)) return null;
+    const octets = parts.map(Number);
+    return { family: 4, normalized: octets.join('.'), octets };
+  }
+
+  function parseIPv6Groups(value) {
+    if (value === '') return [];
+    const tokens = value.split(':');
+    const groups = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      if (!token) return null;
+      if (token.includes('.')) {
+        if (i !== tokens.length - 1) return null;
+        const v4 = parseIPv4(token);
+        if (!v4) return null;
+        groups.push((v4.octets[0] << 8) | v4.octets[1], (v4.octets[2] << 8) | v4.octets[3]);
+      } else if (/^[0-9a-fA-F]{1,4}$/.test(token)) {
+        groups.push(parseInt(token, 16));
+      } else {
+        return null;
       }
-      const wFrac = hFrac * (H / W) * naturalAspect;
-      scaleX = (m.width * wFrac) / bboxW;
-      scaleY = (m.height * hFrac) / bboxH;
-    } else {
-      const cssW = (bboxW / 100) * fontSizeCss;
-      const cssH = (bboxH / 100) * fontSizeCss;
-      const widthFrac = clamp(cssW / W, 0.7, 0.985);
-      const heightFrac = clamp(cssH / H, 0.42, 0.96);
-      scaleX = (m.width * widthFrac) / bboxW;
-      scaleY = (m.height * heightFrac) / bboxH;
     }
-    const tx = (m.width - bboxW * scaleX) / 2 + bboxLeft * scaleX;
-    const ty = (m.height - bboxH * scaleY) / 2 + ascent * scaleY;
+    return groups;
+  }
 
-    g.setTransform(scaleX, 0, 0, scaleY, tx, ty);
-    g.fillText(word, 0, 0);
-    g.setTransform(1, 0, 0, 1, 0, 0);
-
-    return {
-      data: g.getImageData(0, 0, m.width, m.height).data,
-      maskWidth: m.width,
-      advance(text) {
-        return tx + g.measureText(text).width * scaleX;
+  function compressIPv6(groups) {
+    let bestStart = -1;
+    let bestLen = 0;
+    let start = -1;
+    for (let i = 0; i <= groups.length; i += 1) {
+      const isZero = i < groups.length && groups[i] === 0;
+      if (isZero && start === -1) start = i;
+      if ((!isZero || i === groups.length) && start !== -1) {
+        const len = i - start;
+        if (len > 1 && len > bestLen) {
+          bestStart = start;
+          bestLen = len;
+        }
+        start = -1;
       }
+    }
+    const hex = groups.map((group) => group.toString(16));
+    if (bestStart === -1) return hex.join(':');
+    const left = hex.slice(0, bestStart).join(':');
+    const right = hex.slice(bestStart + bestLen).join(':');
+    return `${left}::${right}`;
+  }
+
+  function parseIPv6(value) {
+    const input = value.toLowerCase();
+    if (!input.includes(':')) return null;
+    const doubleIndex = input.indexOf('::');
+    if (doubleIndex !== -1 && input.indexOf('::', doubleIndex + 2) !== -1) return null;
+    let groups;
+    if (doubleIndex !== -1) {
+      const left = parseIPv6Groups(input.slice(0, doubleIndex));
+      const right = parseIPv6Groups(input.slice(doubleIndex + 2));
+      if (!left || !right) return null;
+      const missing = 8 - left.length - right.length;
+      if (missing < 1) return null;
+      groups = [...left, ...new Array(missing).fill(0), ...right];
+    } else {
+      groups = parseIPv6Groups(input);
+      if (!groups || groups.length !== 8) return null;
+    }
+    return { family: 6, groups, normalized: compressIPv6(groups) };
+  }
+
+  function specialAddress(parsed) {
+    if (parsed.family === 4) {
+      const [a, b, c, d] = parsed.octets;
+      if (a === 0) return 'It belongs to the "this network" range (0.0.0.0/8).';
+      if (a === 10) return 'It is a private address (10.0.0.0/8).';
+      if (a === 100 && b >= 64 && b <= 127) return 'It is in the shared address space used for carrier-grade NAT (100.64.0.0/10).';
+      if (a === 127) return 'It is a loopback address (127.0.0.0/8).';
+      if (a === 169 && b === 254) return 'It is a link-local address (169.254.0.0/16).';
+      if (a === 172 && b >= 16 && b <= 31) return 'It is a private address (172.16.0.0/12).';
+      if (a === 192 && b === 0 && c === 0) return 'It is in the IETF protocol assignments range (192.0.0.0/24).';
+      if (a === 192 && b === 0 && c === 2) return 'It is in a documentation range (192.0.2.0/24).';
+      if (a === 192 && b === 88 && c === 99) return 'It is in the deprecated 6to4 relay anycast range (192.88.99.0/24).';
+      if (a === 192 && b === 168) return 'It is a private address (192.168.0.0/16).';
+      if (a === 198 && (b === 18 || b === 19)) return 'It is in the benchmarking range (198.18.0.0/15).';
+      if (a === 198 && b === 51 && c === 100) return 'It is in a documentation range (198.51.100.0/24).';
+      if (a === 203 && b === 0 && c === 113) return 'It is in a documentation range (203.0.113.0/24).';
+      if (a === 255 && b === 255 && c === 255 && d === 255) return 'It is the limited broadcast address (255.255.255.255).';
+      if (a >= 224 && a <= 239) return 'It is a multicast address (224.0.0.0/4).';
+      if (a >= 240) return 'It is reserved for future use (240.0.0.0/4).';
+      return null;
+    }
+
+    const g = parsed.groups;
+    const g0 = g[0];
+    if (g.every((part) => part === 0)) return 'It is the unspecified address (::).';
+    if (g.slice(0, 7).every((part) => part === 0) && g[7] === 1) return 'It is the loopback address (::1).';
+    if (g.slice(0, 5).every((part) => part === 0) && g[5] === 0xffff) return 'It is an IPv4-mapped IPv6 address (::ffff:0:0/96). Enter the IPv4 form instead.';
+    if (g0 === 0x0064 && g[1] === 0xff9b) return 'It is in the IPv4/IPv6 translation prefix (64:ff9b::/96).';
+    if (g0 === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return 'It is in the discard-only range (100::/64).';
+    if (g0 === 0x2001 && g[1] === 0x0db8) return 'It is in the documentation range (2001:db8::/32).';
+    if (g0 === 0x2001 && g[1] === 0x0002 && g[2] === 0) return 'It is in the benchmarking range (2001:2::/48).';
+    if (g0 === 0x3fff && (g[1] & 0xf000) === 0) return 'It is in the documentation range (3fff::/20).';
+    if ((g0 & 0xfe00) === 0xfc00) return 'It is a unique local address (fc00::/7).';
+    if ((g0 & 0xffc0) === 0xfe80) return 'It is a link-local address (fe80::/10).';
+    if ((g0 & 0xff00) === 0xff00) return 'It is a multicast address (ff00::/8).';
+    if ((g0 & 0xe000) !== 0x2000) return 'It is outside the public unicast range (2000::/3).';
+    return null;
+  }
+
+  function parseIPAddress(raw) {
+    let value = String(raw == null ? '' : raw).trim();
+    if (!value) return null;
+    if (value.startsWith('[') && value.endsWith(']')) value = value.slice(1, -1);
+    let parsed;
+    if (value.includes(':')) {
+      const v6 = parseIPv6(value);
+      if (!v6) return null;
+      parsed = { family: 6, normalized: v6.normalized, groups: v6.groups };
+    } else {
+      const v4 = parseIPv4(value);
+      if (!v4) return null;
+      parsed = { family: 4, normalized: v4.normalized, octets: v4.octets };
+    }
+    parsed.special = specialAddress(parsed);
+    return parsed;
+  }
+
+  function reverseDnsName(parsed) {
+    if (parsed.family === 4) return `${parsed.octets.slice().reverse().join('.')}.in-addr.arpa`;
+    const nibbles = parsed.groups.map((group) => group.toString(16).padStart(4, '0')).join('');
+    return `${nibbles.split('').reverse().join('.')}.ip6.arpa`;
+  }
+
+  /* ---------- Formatting ---------- */
+
+  function formatCoords(lat, lon) {
+    if (!validCoords(lat, lon)) return null;
+    const ns = lat >= 0 ? 'N' : 'S';
+    const ew = lon >= 0 ? 'E' : 'W';
+    return `${Math.abs(lat).toFixed(4)}° ${ns}, ${Math.abs(lon).toFixed(4)}° ${ew}`;
+  }
+
+  function formatDateOnly(value) {
+    if (!value) return null;
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(date);
+  }
+
+  function formatDateTime(value) {
+    const date = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    const datePart = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(date);
+    const timePart = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC' }).format(date);
+    return `${datePart} · ${timePart} UTC`;
+  }
+
+  function formatLocalTime(timeZone, utcOffset) {
+    if (!timeZone) return '';
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
+      const hour = parts.find((part) => part.type === 'hour');
+      const minute = parts.find((part) => part.type === 'minute');
+      if (!hour || !minute) return '';
+      let offsetLabel = utcOffset ? `UTC${utcOffset}` : '';
+      if (!offsetLabel) {
+        const offsetPart = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'shortOffset' }).formatToParts(new Date()).find((part) => part.type === 'timeZoneName');
+        if (offsetPart) offsetLabel = offsetPart.value.replace('GMT', 'UTC');
+      }
+      return offsetLabel ? `${hour.value}:${minute.value} · ${offsetLabel}` : `${hour.value}:${minute.value}`;
+    } catch (error) {
+      return '';
+    }
+  }
+
+  function updateLocalTimes() {
+    $$('[data-local-time]').forEach((el) => {
+      const text = formatLocalTime(el.dataset.timezone, el.dataset.offset || '');
+      if (text) el.textContent = text;
+    });
+  }
+
+  function registryFrom(text) {
+    const value = String(text || '').toLowerCase();
+    if (value.includes('arin')) return 'ARIN';
+    if (value.includes('ripe')) return 'RIPE NCC';
+    if (value.includes('apnic')) return 'APNIC';
+    if (value.includes('lacnic')) return 'LACNIC';
+    if (value.includes('afrinic')) return 'AFRINIC';
+    return null;
+  }
+
+  /* ---------- Requests and sources ---------- */
+
+  const state = {
+    current: null,
+    requestedIp: null,
+    torPromise: null,
+    torData: null,
+    myIpBusy: false,
+    map: null
+  };
+  let lookupSeq = 0;
+  let intentSeq = 0;
+  let activeLookup = null;
+
+  function cancelLookup() {
+    if (activeLookup) {
+      activeLookup.abort();
+      activeLookup = null;
+    }
+    lookupSeq += 1;
+  }
+
+  function isAbortError(error) {
+    return Boolean(error) && (error.name === 'AbortError' || error.code === 20);
+  }
+
+  async function fetchJSON(url, options = {}) {
+    const { signal, timeout = 9000, cache = 'default' } = options;
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeout);
+    const abortFromOuter = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener('abort', abortFromOuter, { once: true });
+    }
+    try {
+      const response = await fetch(url, {
+        signal: controller.signal,
+        cache,
+        headers: { Accept: 'application/json' }
+      });
+      if (!response.ok) throw new Error(`Request failed (${response.status})`);
+      return await response.json();
+    } catch (error) {
+      if (timedOut) throw new Error('Request timed out');
+      if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      throw error;
+    } finally {
+      window.clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', abortFromOuter);
+    }
+  }
+
+  function timed(promise) {
+    const start = performance.now();
+    return Promise.resolve(promise).then(
+      (value) => ({ ok: true, value, ms: Math.max(0, Math.round(performance.now() - start)) }),
+      (error) => ({ ok: false, error, ms: Math.max(0, Math.round(performance.now() - start)) })
+    );
+  }
+
+  function sourceErrorLabel(result) {
+    if (!result || result.ok) return '';
+    const text = String(result.error && result.error.message ? result.error.message : '');
+    if (/timed out/i.test(text)) return 'Timed out';
+    if (isAbortError(result.error)) return 'Stopped';
+    return 'No answer';
+  }
+
+  function enableTorChip(tor) {
+    const chip = $('[data-example-tor]');
+    if (!chip || !tor || !tor.ips.length) return;
+    chip.hidden = false;
+    chip.title = 'Try a random address from the public Tor exit list';
+    chip.setAttribute('aria-label', 'Try a random Tor exit node');
+  }
+
+  async function loadTorList() {
+    if (!state.torPromise) {
+      state.torPromise = (async () => {
+        const data = await fetchJSON('data/tor-exit-list.json', { timeout: 6000, cache: 'no-cache' });
+        const rawList = Array.isArray(data && data.ips) ? data.ips : null;
+        if (!rawList || rawList.length < 50) throw new Error('Exit list is empty');
+        const set = new Set();
+        const ips = [];
+        for (const raw of rawList) {
+          const parsed = parseIPAddress(raw);
+          if (!parsed || parsed.special) continue;
+          if (!set.has(parsed.normalized)) {
+            set.add(parsed.normalized);
+            ips.push(parsed.normalized);
+          }
+        }
+        if (!set.size) throw new Error('Exit list has no usable addresses');
+        const tor = {
+          set,
+          ips,
+          count: set.size,
+          updated: typeof data.updated === 'string' ? data.updated : null
+        };
+        state.torData = tor;
+        enableTorChip(tor);
+        return tor;
+      })().catch((error) => {
+        state.torPromise = null;
+        throw error;
+      });
+    }
+    return state.torPromise;
+  }
+
+  async function fetchOwnIP() {
+    try {
+      const data = await fetchJSON('https://api.ipify.org?format=json', { timeout: 7000 });
+      if (data && typeof data.ip === 'string' && parseIPAddress(data.ip)) return data.ip;
+    } catch (error) { /* try the backup below */ }
+    const who = await fetchJSON('https://ipwho.is/', { timeout: 8000 });
+    if (who && typeof who.ip === 'string' && parseIPAddress(who.ip)) return who.ip;
+    throw new Error('Could not detect your public IP');
+  }
+
+  /* ---------- RDAP parsing ---------- */
+
+  function vcardContact(entity) {
+    const contact = { fn: [], org: [], email: [], tel: [], title: [] };
+    const items = Array.isArray(entity && entity.vcardArray) && Array.isArray(entity.vcardArray[1]) ? entity.vcardArray[1] : [];
+    for (const item of items) {
+      if (!Array.isArray(item) || !item.length) continue;
+      const key = String(item[0] || '').toLowerCase();
+      if (!(key in contact)) continue;
+      let value = item[3];
+      if (key === 'tel' && Array.isArray(value)) {
+        const uri = value.find((part) => typeof part === 'string' && /^tel:/i.test(part));
+        value = uri ? uri.replace(/^tel:/i, '') : value.filter((part) => typeof part === 'string').pop();
+      }
+      if (typeof value === 'string' && value.trim()) contact[key].push(value.trim());
+    }
+    return contact;
+  }
+
+  function collectEntities(list, output = []) {
+    if (!Array.isArray(list)) return output;
+    for (const entity of list) {
+      if (!entity || typeof entity !== 'object') continue;
+      const contact = vcardContact(entity);
+      output.push({
+        handle: entity.handle ? String(entity.handle) : '',
+        roles: Array.isArray(entity.roles) ? entity.roles.map((role) => String(role).toLowerCase()) : [],
+        ...contact
+      });
+      collectEntities(entity.entities, output);
+    }
+    return output;
+  }
+
+  function parseNetworkRdap(data, fallbackRir) {
+    if (!data || typeof data !== 'object') return null;
+    if (!data.handle && !data.startAddress && !data.name) return null;
+    const entities = collectEntities(data.entities);
+    const hasRole = (entity, role) => entity.roles.includes(role);
+    const registrant = entities.find((entity) => hasRole(entity, 'registrant')) || entities[0] || null;
+    const abuse = entities.find((entity) => hasRole(entity, 'abuse') && (entity.email.length || entity.tel.length))
+      || entities.find((entity) => hasRole(entity, 'abuse'))
+      || entities.find((entity) => entity.email.some((email) => /abuse/i.test(email)) || [...entity.fn, ...entity.org].some((text) => /abuse/i.test(text)));
+
+    const events = {};
+    for (const event of Array.isArray(data.events) ? data.events : []) {
+      if (event && event.eventAction) events[String(event.eventAction).toLowerCase()] = event.eventDate || null;
+    }
+    const cidrs = [];
+    for (const cidr of Array.isArray(data.cidr0_cidrs) ? data.cidr0_cidrs : []) {
+      if (!cidr || cidr.length === undefined || cidr.length === null) continue;
+      const prefix = cidr.v4prefix || cidr.v6prefix;
+      if (prefix) cidrs.push(`${prefix}/${cidr.length}`);
+    }
+    const selfLink = (Array.isArray(data.links) ? data.links : []).find((link) => link && link.rel === 'self');
+    return {
+      handle: first(data.handle),
+      name: first(data.name),
+      type: first(data.type),
+      country: first(data.country),
+      startAddress: first(data.startAddress),
+      endAddress: first(data.endAddress),
+      statuses: Array.isArray(data.status) ? data.status.map(String) : [],
+      cidrs,
+      registered: first(events.registration),
+      changed: first(events['last changed']),
+      org: registrant ? first(registrant.org[0], registrant.fn[0]) : null,
+      abuseName: abuse ? first(abuse.org[0], abuse.fn[0]) : null,
+      abuseEmail: abuse ? first(abuse.email[0]) : null,
+      abusePhone: abuse ? first(abuse.tel[0]) : null,
+      registry: registryFrom(`${data.port43 || ''} ${selfLink && selfLink.href ? selfLink.href : ''}`) || registryFrom(fallbackRir)
     };
   }
 
-  /* ---------- ASCII headline renderer ----------
-     A word is set in DM Sans on a hidden mask, sampled into a character
-     grid, then drawn from a pre-built glyph atlas. The HTML text stays in
-     the page underneath, so nothing is lost when scripting is unavailable. */
-
-  class AsciiHeadline {
-    constructor(root, options = {}) {
-      this.root = root;
-      this.box = Boolean(options.box);
-      this.canvas = $('canvas', root);
-      this.ctx = this.canvas && typeof this.canvas.getContext === 'function' ? this.canvas.getContext('2d') : null;
-      this.textEl = $(this.box ? '.ascii-word__fallback' : '.ascii-word__text', root);
-      this.words = Array.isArray(options.words) ? options.words : null;
-      this.interval = options.interval || 2800;
-      this.introDuration = options.introDuration || 1000;
-      this.wave = options.wave === undefined ? 1 : options.wave;
-      this.boxFill = options.boxFill || 0.64;
-      this.hoverRipple = Boolean(options.hoverRipple);
-      this.onMeta = typeof options.onMeta === 'function' ? options.onMeta : null;
-      this.reduced = Boolean(options.reduced);
-      // Anchors the word in place; its glyphs still change over time.
-      this.fixedWord = Boolean(options.fixedWord);
-
-      this.wordIndex = 0;
-      this.word = this.words ? this.words[0] : ((this.textEl && this.textEl.textContent.trim()) || 'flow');
-      this.fallbackWord = options.placeholder || (this.box ? 'flow' : this.word);
-      if (this.words && this.textEl) this.textEl.textContent = this.word;
-
-      this.ready = false;
-      this.visible = false;
-      this.playing = false;
-      this.activated = false;
-      this.elapsed = 0;
-      this.lastFrame = 0;
-      this.raf = 0;
-      this.lastSwitch = 0;
-      this.focusX = 0.5;
-      this.hoverTime = -1e9;
-      this.cells = null;
-      this.atlas = null;
-
-      if (!this.canvas || !this.ctx || !this.textEl) return;
-
-      if (this.hoverRipple && !this.reduced) {
-        const stage = root.closest('.playground__stage') || root;
-        stage.addEventListener('pointermove', (event) => {
-          const rect = stage.getBoundingClientRect();
-          this.focusX = clamp((event.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-          this.hoverTime = performance.now();
-        }, { passive: true });
-        stage.addEventListener('pointerleave', () => {
-          this.hoverTime = -1e9;
-        }, { passive: true });
-      }
-
-      if (this.reduced) {
-        const paint = () => {
-          if (this.refresh()) {
-            this.root.classList.add('is-ascii');
-            this.draw(0, true);
-          }
-        };
-        if (document.fonts && document.fonts.ready) {
-          document.fonts.ready.then(paint).catch(() => paint());
-        } else {
-          paint();
-        }
-        window.addEventListener('resize', debounce(paint, 160));
-        return;
-      }
-
-      this.observe();
-
-      if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(() => {
-          if (!this.visible && !this.activated) return;
-          if (this.refresh() && this.playing) this.draw(performance.now());
-        }).catch(() => {});
-      }
-
-      window.addEventListener('resize', debounce(() => {
-        if (this.refresh() && this.playing) this.draw(performance.now());
-      }, 160));
+  function parseAutnumRdap(data) {
+    if (!data || typeof data !== 'object') return null;
+    if (!data.handle && !data.name && data.startAutnum === undefined) return null;
+    const entities = collectEntities(data.entities);
+    const registrant = entities.find((entity) => entity.roles.includes('registrant')) || entities[0] || null;
+    const events = {};
+    for (const event of Array.isArray(data.events) ? data.events : []) {
+      if (event && event.eventAction) events[String(event.eventAction).toLowerCase()] = event.eventDate || null;
     }
-
-    observe() {
-      if (!('IntersectionObserver' in window)) {
-        this.visible = true;
-        this.start();
-        return;
-      }
-      this.io = new IntersectionObserver((entries) => {
-        entries.forEach((entry) => {
-          this.visible = entry.isIntersecting;
-          if (this.visible) {
-            this.start();
-          } else if (this.playing) {
-            this.pause();
-          }
-        });
-      }, { threshold: 0.01 });
-      this.io.observe(this.root);
-    }
-
-    start() {
-      if (this.reduced) return;
-      if (!this.ready && !this.refresh()) return;
-      if (!this.activated) {
-        this.activated = true;
-        this.elapsed = 0;
-        this.lastSwitch = performance.now() + this.interval;
-      }
-      this.root.classList.add('is-ascii');
-      if (!this.playing) {
-        this.playing = true;
-        this.lastFrame = 0;
-        cancelAnimationFrame(this.raf);
-        this.raf = requestAnimationFrame((now) => this.loop(now));
-      }
-    }
-
-    pause() {
-      this.playing = false;
-      cancelAnimationFrame(this.raf);
-    }
-
-    setWord(word) {
-      const next = word && word.trim().length ? word.trim() : this.fallbackWord;
-      this.word = next;
-      if (this.words) {
-        const found = this.words.indexOf(next);
-        if (found >= 0) this.wordIndex = found;
-      }
-      if (this.textEl) this.textEl.textContent = next;
-
-      if (this.reduced) {
-        if (this.refresh()) {
-          this.root.classList.add('is-ascii');
-          this.draw(0, true);
-        }
-        return;
-      }
-
-      this.refresh();
-      this.elapsed = 0;
-      if (this.visible) this.start();
-      if (this.playing) this.draw(performance.now());
-    }
-
-    loop(now) {
-      if (!this.playing) return;
-      this.raf = requestAnimationFrame((next) => this.loop(next));
-      if (this.lastFrame && now - this.lastFrame < 31) return;
-      const dt = this.lastFrame ? Math.min(0.06, (now - this.lastFrame) / 1000) : 0.016;
-      this.lastFrame = now;
-      this.elapsed += dt;
-
-      if (!this.fixedWord && this.words && this.words.length > 1) {
-        if (!this.lastSwitch) this.lastSwitch = now + this.interval;
-        if (now >= this.lastSwitch) {
-          this.lastSwitch = now + this.interval;
-          const nextIndex = (this.wordIndex + 1) % this.words.length;
-          const nextWord = this.words[nextIndex];
-          this.wordIndex = nextIndex;
-          this.word = nextWord;
-          if (this.textEl) this.textEl.textContent = nextWord;
-          this.refresh();
-          this.elapsed = 0;
-        }
-      }
-
-      this.draw(now);
-    }
-
-    refresh() {
-      if (!this.canvas || !this.ctx || !this.textEl) return false;
-      if (!this.word) this.word = this.textEl.textContent.trim() || this.fallbackWord;
-
-      const rect = this.root.getBoundingClientRect();
-      const W = rect.width;
-      const H = rect.height;
-      if (!(W > 2 && H > 2)) {
-        this.ready = false;
-        return false;
-      }
-
-      const cs = window.getComputedStyle(this.textEl);
-      const fontSizeCss = parseFloat(cs.fontSize) || 64;
-      const family = cs.fontFamily || 'sans-serif';
-      const weight = cs.fontWeight || '500';
-      const compact = W < 480;
-
-      const divisor = this.box ? (compact ? 4.6 : 5.6) : (compact ? 5.4 : 5.6);
-      const cols = Math.round(clamp(W / divisor, 24, 132));
-      const rowsRatio = this.box ? 0.74 : 0.72;
-      const minRows = this.box ? 8 : (compact ? 11 : 12);
-      const rows = clamp(Math.round(cols * (H / W) * rowsRatio), minRows, 64);
-      if (!Number.isFinite(cols) || !Number.isFinite(rows)) return false;
-
-      let letterSpacing = 0;
-      if (cs.letterSpacing && cs.letterSpacing !== 'normal') {
-        const parsed = parseFloat(cs.letterSpacing);
-        if (Number.isFinite(parsed)) letterSpacing = (parsed / fontSizeCss) * 100;
-      }
-      const mask = rasteriseWordMask(this.word, {
-        cols, rows, W, H, fontSizeCss, family, weight, letterSpacing, box: this.box, boxFill: this.boxFill
-      });
-      if (!mask) return false;
-      const { data, maskWidth } = mask;
-
-      // Collect filled cells, left to right, with stable per-cell seeds.
-      let seed = 20109;
-      const rnd = () => {
-        seed = (seed * 16807) % 2147483647;
-        return seed / 2147483647;
-      };
-      const cells = new Array(cols);
-      let count = 0;
-      for (let x = 0; x < cols; x += 1) {
-        const stack = [];
-        for (let y = 0; y < rows; y += 1) {
-          let alphaSum = 0;
-          for (let j = 0; j < 5; j += 1) {
-            for (let i = 0; i < 5; i += 1) {
-              alphaSum += data[4 * ((5 * y + j) * maskWidth + 5 * x + i) + 3];
-            }
-          }
-          const fill = alphaSum / 6375;
-          if (fill < 0.18) continue;
-          stack.push({
-            y,
-            fill: Math.min(1, fill),
-            salt: rnd(),
-            phase: rnd() * TAU,
-            delay: rnd() * 0.12 + (x / cols) * 0.2
-          });
-          count += 1;
-        }
-        cells[x] = stack;
-      }
-
-      const cellW = W / cols;
-      const cellH = H / rows;
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const pad = this.box ? 0 : 3;
-      const totalCols = cols + pad * 2;
-      const totalRows = rows + pad * 2;
-      const padW = totalCols * cellW;
-      const padH = totalRows * cellH;
-
-      this.canvas.width = Math.max(2, Math.round(padW * dpr));
-      this.canvas.height = Math.max(2, Math.round(padH * dpr));
-      if (this.box) {
-        this.canvas.style.left = '0';
-        this.canvas.style.top = '0';
-        this.canvas.style.width = '100%';
-        this.canvas.style.height = '100%';
-      } else {
-        this.canvas.style.left = `${((-pad / cols) * 100).toFixed(4)}%`;
-        this.canvas.style.top = `${((-pad / rows) * 100).toFixed(4)}%`;
-        this.canvas.style.width = `${((totalCols / cols) * 100).toFixed(4)}%`;
-        this.canvas.style.height = `${((totalRows / rows) * 100).toFixed(4)}%`;
-      }
-      this.ctx = this.canvas.getContext('2d');
-      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      // Build the glyph atlas: every character at every palette level.
-      const { atlas, swCss, shCss, swDev, shDev } = buildGlyphAtlas(cellW, cellH, dpr);
-
-      this.cols = cols;
-      this.rows = rows;
-      this.cellW = cellW;
-      this.cellH = cellH;
-      this.pad = pad;
-      this.padW = padW;
-      this.padH = padH;
-      this.cells = cells;
-      this.atlas = atlas;
-      this.swCss = swCss;
-      this.shCss = shCss;
-      this.swDev = swDev;
-      this.shDev = shDev;
-      this.ready = true;
-
-      if (this.onMeta) this.onMeta({ cols, rows, cells: count });
-      return true;
-    }
-
-    draw(now, staticMode = false) {
-      if (!this.ready || !this.atlas || !this.ctx) return;
-      const ctx = this.ctx;
-      const cols = this.cols;
-      const rows = this.rows;
-      const cellW = this.cellW;
-      const cellH = this.cellH;
-      const pad = this.pad;
-      const isFrozen = this.reduced || staticMode;
-      const t = isFrozen ? 0 : now / 1000;
-      const e = (isFrozen || this.fixedWord) ? 1 : clamp(this.elapsed / (this.introDuration / 1000), 0, 1);
-      const hover = (this.hoverRipple && !isFrozen && !this.fixedWord) ? clamp(1 - (now - this.hoverTime) / 900, 0, 1) : 0;
-
-      ctx.clearRect(0, 0, this.padW, this.padH);
-
-      for (let x = 0; x < cols; x += 1) {
-        const group = this.cells[x];
-        if (!group || !group.length) continue;
-        const u = cols > 1 ? x / (cols - 1) : 0.5;
-        const swell = Math.sin(u * 7.4 - t * 1.9) * 0.65 + Math.sin(u * 13.6 - t * 2.5) * 0.35;
-
-        for (let j = 0; j < group.length; j += 1) {
-          const c = group[j];
-          let k = 1;
-          let off = 0;
-          if (!isFrozen) {
-            const local = clamp(e * 1.42 - c.delay, 0, 1);
-            k = local * local * (3 - 2 * local);
-            if (k <= 0.001) continue;
-            off = (1 - k) * cellH * rows * 0.52 * (0.35 + 0.65 * c.salt);
-          }
-
-          const waveY = (!this.fixedWord && this.wave) ? cellH * 0.62 * swell * (0.3 + 0.7 * c.fill) * (0.55 + 0.45 * Math.min(1, e * 1.5)) : 0;
-          let hy = 0;
-          if (hover > 0.001) {
-            const dx = u - this.focusX;
-            hy = hover * cellH * 1.15 * Math.exp(-dx * dx * 64) * Math.sin(u * 22 + t * 6) * (0.35 + 0.65 * c.fill);
-          }
-
-          const px = (pad + x + 0.5) * cellW;
-          const py = (pad + c.y + 0.5) * cellH + waveY + off + hy;
-          if (py < -cellH * 2 || py > this.padH + cellH * 2) continue;
-
-          const shim = Math.sin(t * 1.5 + u * 9.5 - c.y * 0.18 + c.phase) * 0.16
-            + Math.sin(t * 0.8 + u * 17 + c.phase * 0.7) * 0.08;
-          const base = Math.pow(clamp(c.fill, 0, 1), 0.86) + shim;
-          let ai = Math.floor(base * (ALPHABET.length - 1) + 0.3);
-          if (ai < 0) ai = 0;
-          else if (ai >= ALPHABET.length) ai = ALPHABET.length - 1;
-          let ci = Math.floor(clamp(base, 0, 1) * (PALETTE.length - 1) + 0.15 + shim * 0.5);
-          if (ci < 0) ci = 0;
-          else if (ci >= PALETTE.length) ci = PALETTE.length - 1;
-
-          ctx.globalAlpha = k * (0.84 + 0.16 * Math.min(1, c.fill * 1.2));
-          ctx.drawImage(
-            this.atlas,
-            ai * this.swDev, ci * this.shDev, this.swDev, this.shDev,
-            px - this.swCss / 2, py - this.shCss / 2, this.swCss, this.shCss
-          );
-        }
-      }
-      ctx.globalAlpha = 1;
-    }
+    return {
+      handle: first(data.handle),
+      name: first(data.name),
+      startAutnum: data.startAutnum === undefined ? null : data.startAutnum,
+      endAutnum: data.endAutnum === undefined ? null : data.endAutnum,
+      statuses: Array.isArray(data.status) ? data.status.map(String) : [],
+      registered: first(events.registration),
+      changed: first(events['last changed']),
+      org: registrant ? first(registrant.org[0], registrant.fn[0]) : null
+    };
   }
 
-  /* ---------- Hero ASCII word sequence ----------
-     The word is set in DM Sans on a hidden mask, sampled into a character
-     grid, then cut into one glyph sprite per letter. Letters blur in one
-     by one, hold, and fade away one by one over 0.3s each. */
+  /* ---------- Risk view ---------- */
 
-  class AsciiFadeWord {
-    constructor(root, options = {}) {
-      this.root = root;
-      this.canvas = $('canvas', root);
-      this.ctx = this.canvas && typeof this.canvas.getContext === 'function' ? this.canvas.getContext('2d') : null;
-      this.textEl = $('.ascii-word__fallback', root);
-      this.words = Array.isArray(options.words) && options.words.length ? options.words : ['flow.'];
-      this.boxFill = options.boxFill || 0.72;
-      this.inStagger = options.inStagger === undefined ? 0.06 : options.inStagger;
-      this.inDuration = options.inDuration === undefined ? 0.5 : options.inDuration;
-      this.hold = options.hold === undefined ? 1.25 : options.hold;
-      this.outStagger = options.outStagger === undefined ? 0.04 : options.outStagger;
-      this.outDuration = options.outDuration === undefined ? 0.3 : options.outDuration;
-      this.gap = options.gap === undefined ? 0.32 : options.gap;
-      this.blurMax = options.blurMax === undefined ? 7 : options.blurMax;
-      this.reduced = Boolean(options.reduced);
-
-      this.wordIndex = 0;
-      this.wordElapsed = 0;
-      this.lastNow = 0;
-      this.playing = false;
-      this.raf = 0;
-      this.ready = false;
-      this.wordsData = [];
-      this.W = 0;
-      this.H = 0;
-      this.cellW = 0;
-      this.cellH = 0;
-
-      if (!this.canvas || !this.ctx || !this.textEl) return;
-      this.textEl.textContent = this.words[0];
-      this.boot();
-    }
-
-    boot() {
-      const start = () => {
-        if (this.reduced) {
-          const paint = () => {
-            if (this.refresh()) {
-              this.root.classList.add('is-ascii');
-              this.draw(true);
-            }
-          };
-          paint();
-          window.addEventListener('resize', debounce(paint, 160));
-          return;
-        }
-
-        this.observe();
-        window.addEventListener('resize', debounce(() => {
-          if (this.refresh() && this.playing) this.drawWord(this.wordElapsed, false);
-        }, 160));
-      };
-
-      if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(start).catch(start);
-      } else {
-        start();
-      }
-    }
-
-    observe() {
-      if (!('IntersectionObserver' in window)) {
-        this.start();
-        return;
-      }
-      this.io = new IntersectionObserver((entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            this.start();
-          } else {
-            this.pause();
-          }
-        });
-      }, { threshold: 0.01 });
-      this.io.observe(this.root);
-    }
-
-    start() {
-      if (this.reduced) return;
-      if (!this.ready && !this.refresh()) return;
-      this.root.classList.add('is-ascii');
-      if (!this.playing) {
-        this.playing = true;
-        this.lastNow = 0;
-        cancelAnimationFrame(this.raf);
-        this.raf = requestAnimationFrame((now) => this.loop(now));
-      }
-    }
-
-    pause() {
-      if (!this.playing) return;
-      this.playing = false;
-      cancelAnimationFrame(this.raf);
-    }
-
-    wordDuration(letterCount) {
-      const enter = Math.max(0, letterCount - 1) * this.inStagger + this.inDuration;
-      const leave = Math.max(0, letterCount - 1) * this.outStagger + this.outDuration;
-      return enter + this.hold + leave + this.gap;
-    }
-
-    loop(now) {
-      if (!this.playing) return;
-      this.raf = requestAnimationFrame((next) => this.loop(next));
-      if (this.lastNow && now - this.lastNow < 31) return;
-      const dt = this.lastNow ? Math.min(0.06, (now - this.lastNow) / 1000) : 0.016;
-      this.lastNow = now;
-
-      const data = this.wordsData[this.wordIndex];
-      if (!data) return;
-      this.wordElapsed += dt;
-      const duration = this.wordDuration(data.letters.length);
-      if (this.wordElapsed >= duration) {
-        this.wordElapsed -= duration;
-        this.wordIndex = (this.wordIndex + 1) % this.wordsData.length;
-        if (this.textEl) this.textEl.textContent = this.words[this.wordIndex];
-      }
-      this.drawWord(this.wordElapsed, false);
-    }
-
-    refresh() {
-      if (!this.canvas || !this.ctx || !this.textEl) return false;
-      const rect = this.root.getBoundingClientRect();
-      const W = rect.width;
-      const H = rect.height;
-      if (!(W > 2 && H > 2)) {
-        this.ready = false;
-        return false;
-      }
-
-      const cs = window.getComputedStyle(this.textEl);
-      const fontSizeCss = parseFloat(cs.fontSize) || 64;
-      const family = cs.fontFamily || 'sans-serif';
-      const weight = cs.fontWeight || '500';
-      let letterSpacing = 0;
-      if (cs.letterSpacing && cs.letterSpacing !== 'normal') {
-        const parsed = parseFloat(cs.letterSpacing);
-        if (Number.isFinite(parsed)) letterSpacing = (parsed / fontSizeCss) * 100;
-      }
-
-      const compact = W < 480;
-      const divisor = compact ? 4.6 : 5.6;
-      const cols = Math.round(clamp(W / divisor, 24, 132));
-      const rows = clamp(Math.round(cols * (H / W) * 0.74), 8, 64);
-      if (!Number.isFinite(cols) || !Number.isFinite(rows)) return false;
-
-      const cellW = W / cols;
-      const cellH = H / rows;
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-
-      this.canvas.width = Math.max(2, Math.round(W * dpr));
-      this.canvas.height = Math.max(2, Math.round(H * dpr));
-      this.canvas.style.left = '0';
-      this.canvas.style.top = '0';
-      this.canvas.style.width = '100%';
-      this.canvas.style.height = '100%';
-      this.ctx = this.canvas.getContext('2d');
-      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      // Glyph atlas: every character at every palette level.
-      const { atlas, swCss, shCss, swDev, shDev } = buildGlyphAtlas(cellW, cellH, dpr);
-
-      const layout = { W, H, cols, rows, cellW, cellH, dpr, fontSizeCss, family, weight, letterSpacing, atlas, swCss, shCss, swDev, shDev };
-      this.wordsData = this.words.map((word) => this.buildWordData(word, layout));
-      if (!this.wordsData.some((item) => item && item.letters.length)) {
-        this.ready = false;
-        return false;
-      }
-      this.W = W;
-      this.H = H;
-      this.cellW = cellW;
-      this.cellH = cellH;
-      this.ready = true;
-      if (this.textEl) this.textEl.textContent = this.words[this.wordIndex] || this.words[0];
-      return true;
-    }
-
-    buildWordData(word, layout) {
-      const { W, H, cols, rows, cellW, cellH, dpr, fontSizeCss, family, weight, letterSpacing, atlas, swCss, shCss, swDev, shDev } = layout;
-      const mask = rasteriseWordMask(word, {
-        cols, rows, W, H, fontSizeCss, family, weight, letterSpacing, box: true, boxFill: this.boxFill
-      });
-      if (!mask) return { letters: [] };
-      const { data, maskWidth } = mask;
-
-      // Cut the grid into letters at the advance width of each character.
-      const chars = Array.from(word);
-      const cuts = [];
-      let prefix = '';
-      for (let i = 0; i < chars.length; i += 1) {
-        prefix += chars[i];
-        cuts.push(mask.advance(prefix));
-      }
-      const letterCells = chars.map(() => []);
-      let seed = 20109;
-      const rnd = () => {
-        seed = (seed * 16807) % 2147483647;
-        return seed / 2147483647;
-      };
-
-      for (let x = 0; x < cols; x += 1) {
-        const center = (x + 0.5) * 5;
-        let li = chars.length - 1;
-        for (let k = 0; k < cuts.length; k += 1) {
-          if (center <= cuts[k]) {
-            li = k;
-            break;
-          }
-        }
-        if (chars[li] === ' ') continue;
-        for (let y = 0; y < rows; y += 1) {
-          let alphaSum = 0;
-          for (let j = 0; j < 5; j += 1) {
-            for (let i = 0; i < 5; i += 1) {
-              alphaSum += data[4 * ((5 * y + j) * maskWidth + 5 * x + i) + 3];
-            }
-          }
-          const fill = alphaSum / 6375;
-          if (fill < 0.18) continue;
-          letterCells[li].push({
-            x,
-            y,
-            fill: Math.min(1, fill),
-            salt: rnd(),
-            phase: rnd() * TAU
-          });
-        }
-      }
-
-      // One sprite per letter, padded so the blur never clips.
-      const pad = 24;
-      const letters = [];
-      for (let li = 0; li < chars.length; li += 1) {
-        const cells = letterCells[li];
-        if (!cells.length || chars[li] === ' ') continue;
-        let minX = cols;
-        let maxX = -1;
-        let minY = rows;
-        let maxY = -1;
-        cells.forEach((cell) => {
-          if (cell.x < minX) minX = cell.x;
-          if (cell.x > maxX) maxX = cell.x;
-          if (cell.y < minY) minY = cell.y;
-          if (cell.y > maxY) maxY = cell.y;
-        });
-        const sw = (maxX - minX + 1) * cellW + pad * 2;
-        const sh = (maxY - minY + 1) * cellH + pad * 2;
-        const sprite = document.createElement('canvas');
-        sprite.width = Math.max(2, Math.ceil(sw * dpr));
-        sprite.height = Math.max(2, Math.ceil(sh * dpr));
-        const sctx = sprite.getContext('2d');
-        if (!sctx) continue;
-        sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-        for (let k = 0; k < cells.length; k += 1) {
-          const c = cells[k];
-          const base = Math.pow(clamp(c.fill, 0, 1), 0.86);
-          let ai = Math.floor(base * (ALPHABET.length - 1) + 0.3);
-          if (ai < 0) ai = 0;
-          else if (ai >= ALPHABET.length) ai = ALPHABET.length - 1;
-          let ci = Math.floor(clamp(base, 0, 1) * (PALETTE.length - 1) + 0.15);
-          if (ci < 0) ci = 0;
-          else if (ci >= PALETTE.length) ci = PALETTE.length - 1;
-          const px = (c.x - minX + 0.5) * cellW + pad;
-          const py = (c.y - minY + 0.5) * cellH + pad;
-          sctx.globalAlpha = 0.84 + 0.16 * Math.min(1, c.fill * 1.2);
-          sctx.drawImage(
-            atlas,
-            ai * swDev, ci * shDev, swDev, shDev,
-            px - swCss / 2, py - shCss / 2, swCss, shCss
-          );
-        }
-        sctx.globalAlpha = 1;
-        letters.push({
-          canvas: sprite,
-          x: minX * cellW - pad,
-          y: minY * cellH - pad,
-          w: sw,
-          h: sh
-        });
-      }
-      return { letters };
-    }
-
-    drawWord(time, staticMode = false) {
-      if (!this.ready || !this.ctx) return;
-      const data = this.wordsData[this.wordIndex];
-      if (!data) return;
-      const ctx = this.ctx;
-      ctx.clearRect(0, 0, this.W, this.H);
-      const letters = data.letters;
-      const count = letters.length;
-      if (!count) return;
-
-      const outBase = Math.max(0, count - 1) * this.inStagger + this.inDuration + this.hold;
-      const blurPx = Math.min(this.blurMax, Math.max(4, this.cellH * 0.95));
-      const hasFilter = 'filter' in ctx;
-
-      for (let i = 0; i < count; i += 1) {
-        const sprite = letters[i];
-        let alpha = 1;
-        let blur = 0;
-        let lift = 0;
-
-        if (!staticMode && !this.reduced) {
-          const inT = clamp((time - i * this.inStagger) / this.inDuration, 0, 1);
-          const inE = 1 - Math.pow(1 - inT, 3);
-          const outT = clamp((time - (outBase + i * this.outStagger)) / this.outDuration, 0, 1);
-          const outE = outT * outT * (3 - 2 * outT);
-          alpha = inE * (1 - outE);
-          if (alpha <= 0.002) continue;
-          blur = (1 - alpha) * blurPx;
-          lift = (1 - inE) * this.cellH * 1.6 - outE * this.cellH * 1.2;
-        }
-
-        if (hasFilter) {
-          ctx.globalAlpha = alpha;
-          ctx.filter = blur > 0.08 ? `blur(${blur.toFixed(2)}px)` : 'none';
-          ctx.drawImage(sprite.canvas, sprite.x, sprite.y + lift, sprite.w, sprite.h);
-        } else if (blur > 0.08) {
-          // Stacked soft copies for engines without canvas filters.
-          const r = blur * 0.8;
-          const copies = [
-            [0, 0, 0.52], [-r, 0, 0.08], [r, 0, 0.08], [0, -r, 0.08], [0, r, 0.08],
-            [-r * 0.7, -r * 0.7, 0.06], [r * 0.7, -r * 0.7, 0.06],
-            [-r * 0.7, r * 0.7, 0.06], [r * 0.7, r * 0.7, 0.06]
-          ];
-          for (let k = 0; k < copies.length; k += 1) {
-            ctx.globalAlpha = Math.min(1, alpha * copies[k][2]);
-            ctx.drawImage(sprite.canvas, sprite.x + copies[k][0], sprite.y + lift + copies[k][1], sprite.w, sprite.h);
-          }
-        } else {
-          ctx.globalAlpha = alpha;
-          ctx.drawImage(sprite.canvas, sprite.x, sprite.y + lift, sprite.w, sprite.h);
-        }
-      }
-
-      ctx.globalAlpha = 1;
-      if (hasFilter) ctx.filter = 'none';
-    }
-
-    draw(staticMode = false) {
-      this.drawWord(staticMode || this.reduced ? 0 : this.wordElapsed, staticMode || this.reduced);
-    }
+  function riskInfo(score) {
+    if (score === null || score === undefined) return { label: 'Risk unknown', badge: 'neutral', tone: 'unknown' };
+    if (score < 25) return { label: 'Low risk', badge: 'ok', tone: 'low' };
+    if (score < 50) return { label: 'Moderate risk', badge: 'warn', tone: 'mid' };
+    if (score < 75) return { label: 'Elevated risk', badge: 'elevated', tone: 'elevated' };
+    return { label: 'High risk', badge: 'danger', tone: 'high' };
   }
 
-  /* ---------- Hero ASCII film ---------- */
+  /* ---------- Gather one lookup ---------- */
 
-  function initHeroFilm() {
-    const canvas = $('#hero-ascii');
-    const hero = $('#hero');
-    if (!canvas || !hero) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+  async function gatherLookup(parsed, signal) {
+    const ip = parsed.normalized;
+    const reverse = reverseDnsName(parsed);
 
-    const RAMP = ' .:-=+*#%@';
-    const COLORS = [
-      'rgba(74, 97, 128, 0.30)',
-      'rgba(92, 117, 150, 0.44)',
-      'rgba(113, 139, 173, 0.58)',
-      'rgba(140, 164, 197, 0.72)',
-      'rgba(181, 203, 229, 0.84)',
-      'rgba(226, 238, 252, 0.93)'
+    const [ipqueryR, ipwhoR, rdapR, ptrR, prefixR, torR] = await Promise.all([
+      timed(fetchJSON(`https://api.ipquery.io/${encodeURIComponent(ip)}`, { signal, timeout: 9000 })),
+      timed(fetchJSON(`https://ipwho.is/${encodeURIComponent(ip)}`, { signal, timeout: 9000 })),
+      timed(fetchJSON(`https://rdap.org/ip/${encodeURIComponent(ip)}`, { signal, timeout: 12000 })),
+      timed(fetchJSON(`https://dns.google/resolve?name=${encodeURIComponent(reverse)}&type=PTR`, { signal, timeout: 7000 })),
+      timed(fetchJSON(`https://stat.ripe.net/data/prefix-overview/data.json?resource=${encodeURIComponent(ip)}`, { signal, timeout: 9000 })),
+      timed(loadTorList())
+    ]);
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+
+    const iq = ipqueryR.ok && ipqueryR.value && typeof ipqueryR.value === 'object' && ipqueryR.value.ip && (ipqueryR.value.location || ipqueryR.value.isp || ipqueryR.value.risk)
+      ? ipqueryR.value
+      : null;
+    const wh = ipwhoR.ok && ipwhoR.value && ipwhoR.value.success !== false && ipwhoR.value.ip ? ipwhoR.value : null;
+    const rdapNet = rdapR.ok ? parseNetworkRdap(rdapR.value, wh && wh.connection ? wh.connection.rir : null) : null;
+    const ptrData = ptrR.ok && ptrR.value && typeof ptrR.value.Status === 'number' ? ptrR.value : null;
+    const ptrNames = ptrData
+      ? [...new Set((Array.isArray(ptrData.Answer) ? ptrData.Answer : [])
+        .filter((answer) => answer && answer.type === 12 && typeof answer.data === 'string')
+        .map((answer) => answer.data.replace(/\.$/, '')))]
+      : null;
+    const prefixParsed = prefixR.ok && prefixR.value && prefixR.value.status === 'ok' && prefixR.value.data ? prefixR.value.data : null;
+    const tor = torR.ok ? torR.value : null;
+
+    const iqOk = Boolean(iq);
+    const whOk = Boolean(wh);
+    const rdapOk = Boolean(rdapNet);
+    const ptrOk = ptrData !== null;
+    const prefixOk = Boolean(prefixParsed);
+    const torOk = Boolean(tor);
+    const torUpdatedMs = tor && tor.updated ? new Date(tor.updated).getTime() : NaN;
+    const torAgeHours = Number.isFinite(torUpdatedMs) ? (Date.now() - torUpdatedMs) / 3600000 : null;
+    // The updater keeps the timestamp only while it is under two weeks old.
+    const torStale = torOk && (torAgeHours === null || torAgeHours > 336);
+
+    if (!iqOk && !whOk && !rdapOk && !ptrOk && !prefixOk) {
+      throw new Error('No lookup source answered.');
+    }
+
+    const prefixAsns = Array.isArray(prefixParsed && prefixParsed.asns) ? prefixParsed.asns : [];
+    const asnNumber = extractAsnNumber(
+      iq && iq.isp ? iq.isp.asn : null,
+      wh && wh.connection ? wh.connection.asn : null,
+      prefixAsns.length ? prefixAsns[0].asn : null
+    );
+
+    let autnumR = null;
+    let autnum = null;
+    if (asnNumber !== null) {
+      autnumR = await timed(fetchJSON(`https://rdap.org/autnum/${asnNumber}`, { signal, timeout: 10000 }));
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      autnum = autnumR.ok ? parseAutnumRdap(autnumR.value) : null;
+    }
+
+    const iqLoc = iq && iq.location && typeof iq.location === 'object' ? iq.location : {};
+    const whLoc = wh || {};
+    const whConn = wh && wh.connection && typeof wh.connection === 'object' ? wh.connection : {};
+    const whTz = wh && wh.timezone && typeof wh.timezone === 'object' ? wh.timezone : {};
+
+    let latitude = numOrNull(iqLoc.latitude);
+    let longitude = numOrNull(iqLoc.longitude);
+    let coordsSource = validCoords(latitude, longitude) ? 'ipquery.io' : null;
+    if (!coordsSource) {
+      latitude = numOrNull(whLoc.latitude);
+      longitude = numOrNull(whLoc.longitude);
+      coordsSource = validCoords(latitude, longitude) ? 'ipwho.is' : null;
+      if (!coordsSource) {
+        latitude = null;
+        longitude = null;
+      }
+    }
+
+    const location = {
+      city: first(iqLoc.city, whLoc.city),
+      region: first(iqLoc.state, whLoc.region),
+      country: first(iqLoc.country, whLoc.country),
+      countryCode: first(iqLoc.country_code, whLoc.country_code),
+      postal: first(iqLoc.zipcode, whLoc.postal),
+      continent: first(whLoc.continent),
+      timezone: first(iqLoc.timezone, whTz.id),
+      utcOffset: first(whTz.utc),
+      latitude,
+      longitude,
+      coordsSource,
+      isEU: typeof whLoc.is_eu === 'boolean' ? whLoc.is_eu : null
+    };
+    if (location.countryCode) location.countryCode = String(location.countryCode).toUpperCase();
+
+    const riskRaw = iq && iq.risk && typeof iq.risk === 'object' ? iq.risk : {};
+    const flag = (key) => (typeof riskRaw[key] === 'boolean' ? riskRaw[key] : null);
+    const providerTor = flag('is_tor');
+    const torListed = tor ? tor.set.has(ip) : null;
+    const torDetected = providerTor === true || torListed === true;
+    const torKnown = providerTor !== null || torListed !== null;
+    let score = numOrNull(riskRaw.risk_score);
+    if (score !== null) score = Math.round(clamp(score, 0, 100));
+    if (score === null && torDetected) score = 100;
+
+    const security = {
+      score,
+      risk: riskInfo(score),
+      vpn: flag('is_vpn'),
+      proxy: flag('is_proxy'),
+      tor: torDetected ? true : (torKnown ? false : null),
+      datacenter: flag('is_datacenter'),
+      mobile: flag('is_mobile'),
+      torListed,
+      torListCount: tor ? tor.count : null,
+      torListUpdated: tor ? tor.updated : null,
+      torListStale: torStale,
+      torAgeHours,
+      providerAvailable: Boolean(iq && iq.risk && typeof iq.risk === 'object'),
+      providerSource: iq && iq.risk ? 'ipquery.io' : null
+    };
+
+    const asnEntry = prefixAsns.find((entry) => extractAsnNumber(entry && entry.asn) === asnNumber) || prefixAsns[0] || null;
+    const asnLabel = asnNumber !== null ? `AS${asnNumber}` : first(iq && iq.isp ? iq.isp.asn : null, whConn.asn);
+    const asnHolder = first(asnEntry && asnEntry.holder, autnum && autnum.org, autnum && autnum.name, whConn.org);
+    const registry = first(rdapNet && rdapNet.registry, registryFrom(whConn.rir));
+    const network = {
+      isp: first(iq && iq.isp ? iq.isp.isp : null, iq && iq.isp ? iq.isp.org : null, whConn.isp),
+      org: first(iq && iq.isp ? iq.isp.org : null, whConn.org),
+      asn: asnLabel,
+      asnNumber,
+      asnHolder,
+      domain: first(whConn.domain),
+      rir: registry,
+      bgpPrefix: first(prefixParsed && prefixParsed.resource),
+      announced: prefixParsed && typeof prefixParsed.announced === 'boolean' ? prefixParsed.announced : null,
+      covering: Boolean(prefixParsed && prefixParsed.is_less_specific),
+      block: prefixParsed && prefixParsed.block ? joinParts([prefixParsed.block.desc, prefixParsed.block.name]) || null : null,
+      connectionType: first(whConn.type),
+      mobile: security.mobile,
+      reverseDns: ptrNames,
+      reverseDnsAvailable: ptrOk
+    };
+
+    const registration = {
+      network: rdapNet,
+      asn: autnum,
+      asnNumber,
+      registry
+    };
+
+    const rdapState = rdapOk && (autnum || asnNumber === null) ? 'ok' : (rdapOk || autnum ? 'partial' : 'failed');
+    const msLabel = (result) => `${result.ms} ms`;
+    const sources = [
+      {
+        key: 'ipquery',
+        name: 'ipquery.io',
+        href: 'https://ipquery.io/',
+        role: 'Location, network & risk signals',
+        state: iqOk ? 'ok' : 'failed',
+        meta: iqOk ? msLabel(ipqueryR) : sourceErrorLabel(ipqueryR)
+      },
+      {
+        key: 'ipwho',
+        name: 'ipwho.is',
+        href: 'https://ipwho.is/',
+        role: 'Extra location & connection detail',
+        state: whOk ? 'ok' : 'failed',
+        meta: whOk ? msLabel(ipwhoR) : sourceErrorLabel(ipwhoR)
+      },
+      {
+        key: 'ripe',
+        name: 'RIPE Stat',
+        href: 'https://stat.ripe.net/',
+        role: 'BGP route & ASN holder',
+        state: prefixOk ? 'ok' : 'failed',
+        meta: prefixOk ? msLabel(prefixR) : sourceErrorLabel(prefixR)
+      },
+      {
+        key: 'rdap',
+        name: 'RDAP',
+        href: 'https://rdap.org/',
+        role: 'Registration & abuse contact',
+        state: rdapState,
+        meta: rdapState === 'failed' ? sourceErrorLabel(rdapR) : `${rdapR.ms + (autnumR ? autnumR.ms : 0)} ms`
+      },
+      {
+        key: 'dns',
+        name: 'Google Public DNS',
+        href: 'https://developers.google.com/speed/public-dns/docs/doh',
+        role: 'Reverse DNS',
+        state: ptrOk ? 'ok' : 'failed',
+        meta: ptrOk ? msLabel(ptrR) : sourceErrorLabel(ptrR)
+      },
+      {
+        key: 'tor',
+        name: 'Tor Project',
+        href: 'https://check.torproject.org/torbulkexitlist',
+        role: 'Public exit relay list',
+        state: torOk ? (torStale ? 'partial' : 'ok') : 'failed',
+        meta: torOk
+          ? `${tor.count.toLocaleString('en-US')} exits${tor.updated ? ` · updated ${formatDateOnly(tor.updated)}` : ' · date unknown'}`
+          : sourceErrorLabel(torR)
+      }
     ];
 
-    let W = 0;
-    let H = 0;
-    let cols = 0;
-    let rows = 0;
-    let cellW = 7.2;
-    let cellH = 11.2;
-    let colU = null;
-    let colEnv = null;
-    let playing = false;
-    let raf = 0;
-    let lastFrame = 0;
+    const checkedAt = new Date().toISOString();
+    const raw = {
+      ipquery: iqOk ? ipqueryR.value : null,
+      ipwho: whOk ? ipwhoR.value : null,
+      rdapNetwork: rdapR.ok ? rdapR.value : null,
+      rdapAutnum: autnumR && autnumR.ok ? autnumR.value : null,
+      reverseDns: ptrR.ok ? ptrR.value : null,
+      ripeStat: prefixR.ok ? prefixR.value : null,
+      tor: torOk ? { listed: torListed, count: tor.count, updated: tor.updated } : null
+    };
 
-    function fit() {
-      const rect = hero.getBoundingClientRect();
-      W = Math.max(1, rect.width);
-      H = Math.max(1, rect.height);
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      canvas.width = Math.round(W * dpr);
-      canvas.height = Math.round(H * dpr);
-      const compact = W < 760;
-      cellW = compact ? 5.6 : 7.2;
-      cellH = compact ? 9.0 : 11.2;
-      cols = Math.ceil(W / cellW) + 1;
-      rows = Math.ceil(H / cellH) + 1;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.font = `500 ${Math.max(7, cellH * 0.94).toFixed(1)}px ${GLYPH_STACK}`;
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'left';
-      colU = new Float32Array(cols);
-      colEnv = new Float32Array(cols);
-      for (let c = 0; c < cols; c += 1) {
-        const u = (c * cellW) / W;
-        colU[c] = u;
-        colEnv[c] = smoothstep(0, 0.16, u) * (1 - smoothstep(0.78, 0.99, u));
-      }
-    }
+    const rawRecord = {
+      ip,
+      family: parsed.family,
+      checkedAt,
+      location,
+      security,
+      network,
+      registration,
+      sources,
+      raw
+    };
 
-    function draw(now) {
-      if (!colU) return;
-      const t = reduced ? 0 : now / 1000;
-      const compact = W < 760;
-      const thickness = compact ? 17 : 28;
-      ctx.clearRect(0, 0, W, H);
-
-      for (let c = 0; c < cols; c += 1) {
-        const env = colEnv[c];
-        if (env <= 0.002) continue;
-        const u = colU[c];
-        const x = c * cellW + cellW * 0.12;
-        const cyA = H * (0.28 + 0.46 * u + 0.15 * Math.sin(u * 5.6 + t * 0.38) + 0.045 * Math.sin(u * 11.5 - t * 0.3 + 1.3));
-        const cyB = H * (0.74 - 0.30 * u + 0.13 * Math.sin(u * 4.9 - t * 0.34 + 2.0) + 0.038 * Math.sin(u * 10.4 + t * 0.25 + 0.5));
-
-        for (let r = 0; r < rows; r += 1) {
-          const y = r * cellH + cellH * 0.5;
-          const ny = y / H;
-
-          const dA = (y - cyA) / thickness;
-          const ridgeA = Math.exp(-dA * dA);
-          const edgeA = Math.exp(-Math.pow((Math.abs(dA) - 1.35) / 0.36, 2)) * 0.62;
-          const haloA = Math.exp(-(dA * dA) / 9) * 0.22;
-          const ribA = 0.55 + 0.45 * Math.sin(u * 44 + dA * 2.1 - t * 0.9);
-          let v = (ridgeA + edgeA + haloA) * (0.48 + 0.52 * ribA);
-
-          const dB = (y - cyB) / thickness;
-          const ridgeB = Math.exp(-dB * dB);
-          const edgeB = Math.exp(-Math.pow((Math.abs(dB) - 1.35) / 0.36, 2)) * 0.55;
-          const haloB = Math.exp(-(dB * dB) / 9) * 0.18;
-          const ribB = 0.55 + 0.45 * Math.sin(u * 39 + dB * 2.1 + t * 0.75 + 1.7);
-          v = Math.max(v, (ridgeB + edgeB + haloB) * (0.45 + 0.55 * ribB) * 0.82);
-
-          v *= env;
-          v *= smoothstep(0.01, 0.1, ny) * (1 - smoothstep(0.68, 0.96, ny));
-
-          // Quiet the centre so the headline stays easy to read.
-          const dx = (u - 0.5) / 0.33;
-          const dy = (ny - 0.46) / 0.27;
-          v *= 1 - 0.52 * Math.exp(-(dx * dx + dy * dy));
-
-          const hsh = Math.abs(Math.sin((c + 1) * 12.9898 + (r + 1) * 78.233 + 4.1) * 43758.5453) % 1;
-          let dust = 0;
-          if (hsh > 0.9945 && env > 0.15) {
-            dust = 0.16 + 0.18 * (0.5 + 0.5 * Math.sin(t * 1.4 + hsh * 90));
-          }
-          const val = Math.max(v, dust);
-          if (val < 0.13) continue;
-
-          const tw = Math.sin(t * 1.5 + c * 0.47 + r * 0.39) * 0.07;
-          const pix = clamp(Math.pow(val, 0.78), 0, 1);
-          let idx = Math.floor(pix * (RAMP.length - 1) + 0.25 + tw * 2);
-          if (idx < 1) idx = 1;
-          else if (idx >= RAMP.length) idx = RAMP.length - 1;
-          let ci = Math.floor(clamp(pix * 1.12 + tw, 0, 1) * (COLORS.length - 1));
-          if (ci < 0) ci = 0;
-          else if (ci >= COLORS.length) ci = COLORS.length - 1;
-
-          ctx.fillStyle = COLORS[ci];
-          ctx.fillText(RAMP[idx], x, y + Math.sin(t * 0.5 + c * 0.2) * 1.2);
-        }
-      }
-    }
-
-    function loop(now) {
-      if (!playing) return;
-      raf = requestAnimationFrame(loop);
-      if (lastFrame && now - lastFrame < 31) return;
-      lastFrame = now;
-      draw(now);
-    }
-
-    function setPlaying(next) {
-      if (reduced) return;
-      if (next === playing) return;
-      playing = next;
-      if (next) {
-        lastFrame = 0;
-        cancelAnimationFrame(raf);
-        raf = requestAnimationFrame(loop);
-      } else {
-        cancelAnimationFrame(raf);
-      }
-    }
-
-    fit();
-    if (reduced) {
-      draw(0);
-      window.addEventListener('resize', debounce(() => {
-        fit();
-        draw(0);
-      }, 160));
-      return;
-    }
-
-    if ('IntersectionObserver' in window) {
-      const io = new IntersectionObserver((entries) => {
-        setPlaying(entries[0].isIntersecting);
-      }, { threshold: 0.01 });
-      io.observe(hero);
-    } else {
-      setPlaying(true);
-    }
-
-    window.addEventListener('resize', debounce(() => {
-      fit();
-      if (playing) draw(performance.now());
-    }, 120));
+    return {
+      ip,
+      parsed,
+      location,
+      security,
+      network,
+      registration,
+      sources,
+      checkedAt,
+      rawRecord
+    };
   }
 
-  /* ---------- Bend stage ---------- */
+  /* ---------- Render: summary ---------- */
 
-  function initBendStage() {
-    const card = $('.bend-card');
-    const canvas = $('#bend-canvas');
-    if (!card || !canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const stateEl = $('#bend-state');
-    const readoutEl = $('#bend-readout');
-    const RAMP = ' .:-=+*#%@';
-    const COLORS = [
-      'rgba(74, 97, 128, 0.34)',
-      'rgba(92, 117, 150, 0.48)',
-      'rgba(113, 139, 173, 0.62)',
-      'rgba(140, 164, 197, 0.76)',
-      'rgba(181, 203, 229, 0.88)',
-      'rgba(226, 238, 252, 0.96)'
+  function renderSummary(rec) {
+    const { ip, parsed, location, network, security } = rec;
+    const risk = security.risk;
+    const badges = [`<span class="badge">${parsed.family === 4 ? 'IPv4' : 'IPv6'}</span>`];
+    if (security.tor === true) badges.push('<span class="badge badge--danger">Tor exit</span>');
+    if (security.vpn === true) badges.push('<span class="badge badge--elevated">VPN flagged</span>');
+    if (security.proxy === true) badges.push('<span class="badge badge--elevated">Proxy flagged</span>');
+    if (security.datacenter === true) badges.push('<span class="badge">Datacenter</span>');
+    if (security.mobile === true) badges.push('<span class="badge">Mobile</span>');
+
+    const flagValues = [security.vpn, security.proxy, security.tor, security.datacenter];
+    const allFlagsKnown = flagValues.every((value) => value !== null);
+    const anyFlagOn = flagValues.some((value) => value === true);
+    if (!anyFlagOn) {
+      badges.push(allFlagsKnown
+        ? '<span class="badge badge--ok">No flags</span>'
+        : '<span class="badge">Signals incomplete</span>');
+    }
+
+    const place = joinParts([location.city, location.region, location.country], ', ')
+      || first(location.country, location.region, location.city);
+    const networkFact = joinParts([network.isp || network.org, network.asn]);
+    const routeFact = first(network.bgpPrefix);
+    const riskText = security.score !== null ? `${risk.label.replace(/ risk$/, '')} · ${security.score}/100` : risk.label;
+
+    return `<article class="card summary">
+      <div class="summary__top">
+        <div class="summary__id">
+          <p class="mono-label">[ ADDRESS ]</p>
+          <h3 class="summary__ip${ip.length > 20 ? ' summary__ip--long' : ''}">${esc(ip)}</h3>
+          <div class="badge-row">${badges.join('')}</div>
+        </div>
+        <div class="summary__actions">
+          <button class="btn btn--ghost btn--small" type="button" data-action="copy-ip">Copy IP</button>
+          <button class="btn btn--ghost btn--small" type="button" data-action="copy-link">Copy link</button>
+          <button class="btn btn--light btn--small" type="button" data-action="copy-json">Copy JSON</button>
+        </div>
+      </div>
+      <dl class="quickfacts">
+        <div><dt>Location</dt><dd>${val(place)}</dd></div>
+        <div><dt>Network</dt><dd>${val(networkFact)}</dd></div>
+        <div><dt>Route</dt><dd${network.bgpPrefix ? ' class="mono-inline"' : ''}>${val(routeFact)}</dd></div>
+        <div><dt>Risk</dt><dd><span class="tone tone--${risk.badge}">${esc(riskText)}</span></dd></div>
+      </dl>
+    </article>`;
+  }
+
+  /* ---------- Render: security ---------- */
+
+  function renderSecurity(rec) {
+    const security = rec.security;
+    const risk = security.risk;
+    const hasScore = security.score !== null;
+    const signals = [
+      { name: 'VPN', state: security.vpn, on: 'Flagged', off: 'Not flagged', tone: 'alert' },
+      { name: 'Proxy', state: security.proxy, on: 'Flagged', off: 'Not flagged', tone: 'alert' },
+      { name: 'Tor', state: security.tor, on: 'Exit node', off: 'Not listed', tone: 'danger' },
+      { name: 'Datacenter', state: security.datacenter, on: 'Yes', off: 'No', tone: 'info' }
     ];
+    const signalHtml = signals.map((signal) => {
+      const stateClass = signal.state === true ? `signal--on signal--${signal.tone}` : signal.state === false ? 'signal--off' : 'signal--unknown';
+      const text = signal.state === true ? signal.on : signal.state === false ? signal.off : 'Unknown';
+      return `<li class="signal ${stateClass}"><span class="signal__head"><span class="signal__dot" aria-hidden="true"></span>${esc(signal.name)}</span><span class="signal__value">${esc(text)}</span></li>`;
+    }).join('');
 
-    let W = 0;
-    let H = 0;
-    let fontPx = 10.2;
-    let stepX = 6.5;
-    let stepY = 9.5;
-    let samples = 80;
-    let plotLeft = 0;
-    let plotRight = 0;
-    let plotTop = 58;
-    let plotH = 240;
+    return `<article class="card info-card">
+      <header class="card__head">
+        <div>
+          <p class="mono-label">[ 01 / SECURITY ]</p>
+          <h3 class="card__title">Risk signals.</h3>
+          <p class="risk-caption">
+            <span class="badge badge--${risk.badge}">${esc(risk.label)}</span>
+            <span class="risk-caption__text">${hasScore ? `Score ${security.score} of 100` : 'No score returned'}</span>
+          </p>
+        </div>
+        <div class="risk-dial risk-dial--${risk.tone}" style="--score:${hasScore ? security.score : 0}" role="img" aria-label="${esc(risk.label)}${hasScore ? `, score ${security.score} out of 100` : ''}">
+          <span class="risk-dial__inner"><span class="risk-dial__num">${hasScore ? esc(security.score) : '—'}</span>${hasScore ? '<span class="risk-dial__den">/100</span>' : ''}</span>
+        </div>
+      </header>
+      <ul class="signals" aria-label="Security signals">${signalHtml}</ul>
+      <p class="card__note">VPN and proxy flags are estimates from network data; they can be wrong. Tor is checked against the public Tor Project exit list.${security.torListStale ? ` The exit list is old${security.torListUpdated ? ` (last updated ${esc(formatDateOnly(security.torListUpdated))})` : ''}; treat the Tor flag with extra care.` : ''}</p>
+    </article>`;
+  }
 
-    let value = 0;
-    let vel = 0;
-    let target = 0;
-    let keyValue = 0;
-    let dragging = false;
-    let grabU = 0.5;
-    let dragStartY = 0;
-    let dragStartVal = 0;
-    let playing = false;
-    let raf = 0;
-    let lastFrame = 0;
-    let lastState = '';
-    let lastReadout = '';
+  /* ---------- Render: location ---------- */
 
-    function fit() {
-      const rect = card.getBoundingClientRect();
-      W = Math.max(1, rect.width);
-      H = Math.max(1, rect.height);
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      canvas.width = Math.round(W * dpr);
-      canvas.height = Math.round(H * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const small = W < 460;
-      fontPx = small ? 8.2 : 10.2;
-      stepX = fontPx * 0.64;
-      stepY = fontPx * 0.94;
-      plotTop = 58;
-      const plotBottom = Math.max(plotTop + 100, H - 58);
-      plotH = plotBottom - plotTop;
-      plotLeft = W * 0.055;
-      plotRight = W * 0.945;
-      samples = Math.max(34, Math.floor((plotRight - plotLeft) / stepX));
-      ctx.font = `500 ${fontPx.toFixed(1)}px ${GLYPH_STACK}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-    }
+  function renderLocation(rec) {
+    const location = rec.location;
+    const coords = formatCoords(location.latitude, location.longitude);
+    const countryHtml = (location.country || location.countryCode)
+      ? `${location.countryCode ? `<span class="cc">${esc(location.countryCode)}</span> ` : ''}${location.country ? esc(location.country) : ''}`
+      : null;
+    const localTime = location.timezone ? formatLocalTime(location.timezone, location.utcOffset || '') : '';
+    const localTimeHtml = location.timezone
+      ? `<span data-local-time data-timezone="${esc(location.timezone)}" data-offset="${esc(location.utcOffset || '')}">${esc(localTime || '—')}</span>`
+      : null;
 
-    function resolveState(curve, isDragging, velocity) {
-      let name = 'Rest';
-      if (isDragging) name = 'Bending';
-      else if (curve > 0.02) name = 'Bending';
-      else if (curve > 0.004 && Math.abs(velocity) > 0.01) name = 'Settling';
-      if (curve < 0.006 && Math.abs(velocity) < 0.03 && !isDragging) name = 'Rest';
-      return name;
-    }
+    const fields = [
+      fieldHTML('Country', countryHtml),
+      field('Region', location.region),
+      field('City', location.city),
+      field('Postal code', location.postal, { mono: true }),
+      field('Continent', location.continent),
+      field('Timezone', location.timezone, { mono: true }),
+      fieldHTML('Local time', localTimeHtml),
+      fieldHTML('Coordinates', coords ? `<span class="mono-inline">${esc(coords)}</span>` : null, { wide: true })
+    ].join('');
 
-    function syncUI(stateName, curve, signedValue) {
-      if (stateName !== lastState) {
-        lastState = stateName;
-        if (stateEl) {
-          stateEl.textContent = stateName;
-          stateEl.dataset.state = stateName.toLowerCase();
-        }
-      }
-      const nextReadout = `Curve ${curve.toFixed(2)}`;
-      if (nextReadout !== lastReadout) {
-        lastReadout = nextReadout;
-        if (readoutEl) readoutEl.textContent = nextReadout;
-      }
-      if (reduced) return;
-      // Up is the higher slider value, so a ribbon bent upward reads as a positive number.
-      canvas.setAttribute('aria-valuenow', clamp(-signedValue, -1, 1).toFixed(2));
-      const direction = signedValue < 0 ? 'up' : 'down';
-      canvas.setAttribute('aria-valuetext', stateName === 'Rest' ? 'Resting' : `${stateName} ${direction}, curve ${curve.toFixed(2)}`);
-    }
+    return `<article class="card info-card">
+      <header class="card__head">
+        <div>
+          <p class="mono-label">[ 02 / LOCATION ]</p>
+          <h3 class="card__title">Where it points.</h3>
+        </div>
+      </header>
+      <dl class="field-grid">${fields}</dl>
+      <p class="card__note">Location is approximate${location.coordsSource ? ` and comes from ${esc(location.coordsSource)}` : ''}. It can name the wrong city for VPNs, mobile networks, and large hosting ranges.</p>
+    </article>`;
+  }
 
-    function draw(now) {
-      if (!W || !H) return;
-      const t = reduced ? 0 : now / 1000;
-      ctx.clearRect(0, 0, W, H);
+  /* ---------- Render: network ---------- */
 
-      // Sparse dust marks behind the ribbons.
-      for (let i = 0; i < 34; i += 1) {
-        const hx = fract(Math.sin(i * 3.1 + 1.7) * 43758.5453);
-        const hy = fract(Math.sin(i * 7.7 + 2.3) * 24634.6345);
-        if (hy < 0.1 || hy > 0.9) continue;
-        const tw = reduced ? 0.55 : 0.45 + 0.25 * Math.sin(t * 1.1 + i * 1.9);
-        ctx.fillStyle = `rgba(108, 132, 164, ${tw * 0.45})`;
-        ctx.fillText(hx > 0.5 ? '.' : ':', (0.06 + hx * 0.88) * W, (0.12 + hy * 0.76) * H);
-      }
-
-      for (let s = 0; s < 3; s += 1) {
-        const phase = s * 0.55 + 0.6;
-        const strandGain = s === 1 ? 1 : 0.82;
-        const bendGain = s === 1 ? 1 : 0.86;
-
-        for (let i = 0; i < samples; i += 1) {
-          const u = i / (samples - 1);
-          const x = plotLeft + u * (plotRight - plotLeft);
-          const g = Math.exp(-Math.pow((u - grabU) / 0.21, 2));
-          const idle = reduced ? 0 : 0.012 * Math.sin(u * 5.2 + t * 0.55 + s * 0.8);
-          const baseY = plotTop + plotH * (
-            0.5 + (s - 1) * 0.14
-            + 0.135 * Math.sin(u * TAU * 0.88 + phase)
-            + 0.042 * Math.sin(u * TAU * 1.9 - s * 0.35 + 0.8)
-          ) + plotH * idle;
-          const y = baseY + value * plotH * 0.36 * g * bendGain;
-
-          const dydu = plotH * (
-            0.135 * TAU * 0.88 * Math.cos(u * TAU * 0.88 + phase)
-            + 0.042 * TAU * 1.9 * Math.cos(u * TAU * 1.9 - s * 0.35 + 0.8)
-          ) + value * plotH * 0.36 * (-2 * (u - grabU) / Math.pow(0.21, 2)) * g * bendGain;
-          const slope = Math.abs(dydu) / (plotH * 0.9);
-          const glow = clamp(Math.abs(value) * g * 0.8 + slope * 0.55, 0, 1);
-
-          for (let o = -2; o <= 2; o += 1) {
-            const dist = Math.abs(o);
-            const rowGain = dist === 0 ? 1 : dist === 1 ? 0.72 : 0.34;
-            const hsh = fract(Math.sin((i + 1) * 12.9898 + (o + 3) * 78.233 + (s + 1) * 37.719) * 43758.5453);
-            if (hsh > 0.93 - glow * 0.2) continue;
-            const tw = reduced ? 0 : Math.sin(t * 1.2 + i * 0.43 + s * 1.7 + o * 0.9) * 0.05;
-            const intensity = rowGain * strandGain * (0.52 + 0.48 * glow) * (0.9 + tw + (hsh - 0.5) * 0.12);
-            if (intensity < 0.12) continue;
-            let ci = Math.floor(clamp(intensity, 0, 1) * (COLORS.length - 1) + glow * 1.1);
-            if (ci < 0) ci = 0;
-            else if (ci >= COLORS.length) ci = COLORS.length - 1;
-            let ri = Math.floor(Math.pow(clamp(intensity, 0, 1), 0.8) * (RAMP.length - 1) + 0.25 + (hsh - 0.5) * 1.4);
-            if (ri < 1) ri = 1;
-            else if (ri >= RAMP.length) ri = RAMP.length - 1;
-            ctx.fillStyle = COLORS[ci];
-            ctx.fillText(RAMP[ri], x, y + o * stepY);
-          }
-        }
-      }
-
-      const curve = Math.abs(value);
-      syncUI(resolveState(curve, dragging, vel), curve, value);
-    }
-
-    function loop(now) {
-      if (!playing) return;
-      raf = requestAnimationFrame(loop);
-      if (lastFrame && now - lastFrame < 31) return;
-      const dt = lastFrame ? Math.min(0.05, (now - lastFrame) / 1000) : 0.016;
-      lastFrame = now;
-
-      const stiffness = dragging ? 150 : 62;
-      const damping = dragging ? 20 : 9.5;
-      vel += (target - value) * stiffness * dt - vel * damping * dt;
-      value += vel * dt;
-      if (!dragging && Math.abs(target) < 0.001 && Math.abs(value) < 0.0015 && Math.abs(vel) < 0.01) {
-        value = 0;
-        vel = 0;
-        target = 0;
-      }
-      draw(now);
-    }
-
-    function setPlaying(next) {
-      if (next === playing) return;
-      playing = next;
-      if (next) {
-        lastFrame = 0;
-        cancelAnimationFrame(raf);
-        raf = requestAnimationFrame(loop);
+  function renderNetwork(rec) {
+    const network = rec.network;
+    let reverseHtml = null;
+    if (network.reverseDnsAvailable) {
+      if (network.reverseDns && network.reverseDns.length) {
+        reverseHtml = network.reverseDns.map((name) => `<span class="field__line">${esc(name)}</span>`).join('');
       } else {
-        cancelAnimationFrame(raf);
+        reverseHtml = muted('No PTR record');
       }
     }
+    let announcedHtml = null;
+    if (network.announced === true) announcedHtml = 'Yes';
+    else if (network.announced === false) announcedHtml = 'No';
+    const prefixHtml = network.bgpPrefix
+      ? `<span class="mono-inline">${esc(network.bgpPrefix)}</span>${network.covering ? ' <span class="muted">(covering prefix)</span>' : ''}`
+      : null;
+    const mobileHtml = network.mobile === null || network.mobile === undefined ? null : (network.mobile ? 'Yes' : 'No');
 
-    fit();
-    if (reduced) {
-      // The ribbon stays as a still picture, so the slider role and handle are removed.
-      card.classList.add('is-static');
-      canvas.removeAttribute('role');
-      canvas.removeAttribute('tabindex');
-      canvas.removeAttribute('aria-valuemin');
-      canvas.removeAttribute('aria-valuemax');
-      canvas.removeAttribute('aria-valuenow');
-      canvas.removeAttribute('aria-valuetext');
-      canvas.setAttribute('aria-hidden', 'true');
-      const hintEl = $('.bend-card__hint', card);
-      if (hintEl) hintEl.textContent = 'Reduced motion — still';
-      draw(0);
-      window.addEventListener('resize', debounce(() => {
-        fit();
-        draw(0);
-      }, 160));
-      return;
+    const fields = [
+      field('ISP', network.isp),
+      field('Organization', network.org),
+      fieldHTML('ASN', network.asn ? `<span class="mono-inline">${esc(network.asn)}</span>` : null),
+      field('ASN holder', network.asnHolder),
+      fieldHTML('BGP prefix', prefixHtml),
+      field('Announced', announcedHtml),
+      field('Domain', network.domain, { mono: true }),
+      field('Registry (RIR)', network.rir),
+      field('Connection type', network.connectionType ? titleCase(network.connectionType) : null),
+      field('Mobile network', mobileHtml),
+      fieldHTML('Reverse DNS', reverseHtml, { mono: true, wide: true }),
+      field('Registry block', network.block, { wide: true })
+    ].join('');
+
+    return `<article class="card info-card">
+      <header class="card__head">
+        <div>
+          <p class="mono-label">[ 03 / NETWORK ]</p>
+          <h3 class="card__title">Who carries it.</h3>
+        </div>
+      </header>
+      <dl class="field-grid">${fields}</dl>
+      <p class="card__note">BGP data comes from RIPE Stat and may lag. Reverse DNS comes from Google Public DNS. Connection details come from ipquery.io or ipwho.is.</p>
+    </article>`;
+  }
+
+  /* ---------- Render: registration ---------- */
+
+  function contactHtml(reg) {
+    const parts = [];
+    if (reg.abuseEmail) {
+      const email = String(reg.abuseEmail);
+      const validEmail = /^[^\s<>"'@]+@[^\s<>"'@]+\.[^\s<>"'@]+$/.test(email);
+      parts.push(validEmail
+        ? `<a href="mailto:${esc(encodeURI(email))}">${esc(email)}</a>`
+        : esc(email));
     }
-
-    const handle = $('#bend-handle', card);
-
-    function beginDrag(event, useCenter) {
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
-      dragging = true;
-      keyValue = 0;
-      grabU = useCenter ? 0.5 : clamp((event.clientX - canvas.getBoundingClientRect().left) / Math.max(1, W), 0.08, 0.92);
-      dragStartY = event.clientY;
-      dragStartVal = value;
-      target = value;
-      card.classList.add('is-bending');
-      try {
-        card.setPointerCapture(event.pointerId);
-      } catch (error) { /* pointer capture is optional */ }
-      if (event.cancelable) event.preventDefault();
+    if (reg.abusePhone) {
+      const phone = String(reg.abusePhone);
+      const digits = phone.replace(/[^\d+]/g, '');
+      parts.push(digits.length >= 5
+        ? `<a href="tel:${esc(digits)}">${esc(phone)}</a>`
+        : esc(phone));
     }
+    return parts.length ? parts.map((part) => `<span class="field__line">${part}</span>`).join('') : null;
+  }
 
-    // On touch screens a swipe on the card scrolls the page. Only the handle bends the ribbon.
-    canvas.addEventListener('pointerdown', (event) => {
-      if (event.pointerType === 'touch') return;
-      beginDrag(event, false);
-    });
+  function renderRegistration(rec) {
+    const registration = rec.registration;
+    const net = registration.network;
+    const asn = registration.asn;
+    let body = '';
 
-    if (handle) {
-      handle.addEventListener('pointerdown', (event) => {
-        beginDrag(event, true);
-      });
-    }
-
-    card.addEventListener('pointermove', (event) => {
-      if (!dragging) return;
-      const dy = (event.clientY - dragStartY) / Math.max(1, H);
-      target = clamp(dragStartVal + dy * 2.4, -0.85, 0.85);
-      if (event.cancelable) event.preventDefault();
-    });
-
-    function endDrag(event) {
-      if (!dragging) return;
-      dragging = false;
-      target = keyValue;
-      card.classList.remove('is-bending');
-      if (event && event.pointerId !== undefined) {
-        try {
-          card.releasePointerCapture(event.pointerId);
-        } catch (error) { /* pointer capture is optional */ }
-      }
-    }
-    card.addEventListener('pointerup', endDrag);
-    card.addEventListener('pointercancel', endDrag);
-
-    canvas.addEventListener('keydown', (event) => {
-      const step = 0.15;
-      let next = null;
-      if (event.key === 'ArrowUp' || event.key === 'ArrowRight') next = clamp(keyValue - step, -0.85, 0.85);
-      else if (event.key === 'ArrowDown' || event.key === 'ArrowLeft') next = clamp(keyValue + step, -0.85, 0.85);
-      else if (event.key === 'Home') next = 0.85;
-      else if (event.key === 'End') next = -0.85;
-      else if (event.key === 'Escape' || event.key === ' ' || event.key === 'Enter') next = 0;
-      if (next === null) return;
-      event.preventDefault();
-      keyValue = next;
-      target = keyValue;
-      grabU = 0.5;
-      const curve = Math.abs(keyValue);
-      syncUI(resolveState(curve, false, 0), curve, keyValue);
-    });
-
-    canvas.addEventListener('blur', () => {
-      keyValue = 0;
-      target = 0;
-      grabU = 0.5;
-      syncUI('Rest', 0, 0);
-    });
-
-    if ('IntersectionObserver' in window) {
-      const io = new IntersectionObserver((entries) => {
-        setPlaying(entries[0].isIntersecting);
-      }, { threshold: 0.01 });
-      io.observe(card);
+    if (net) {
+      const rangeHtml = net.startAddress && net.endAddress
+        ? `<span class="mono-inline">${esc(net.startAddress)} – ${esc(net.endAddress)}</span>`
+        : null;
+      const cidrHtml = net.cidrs.length
+        ? net.cidrs.map((cidr) => `<span class="mono-inline">${esc(cidr)}</span>`).join(', ')
+        : null;
+      const fields = [
+        field('Network name', net.name),
+        field('Handle', net.handle, { mono: true }),
+        field('Type', net.type ? titleCase(net.type) : null),
+        field('Registry', net.registry || registration.registry),
+        fieldHTML('Range', rangeHtml, { wide: true }),
+        fieldHTML('CIDR', cidrHtml),
+        field('Country', net.country),
+        field('Registered', formatDateOnly(net.registered)),
+        field('Last changed', formatDateOnly(net.changed)),
+        field('Status', net.statuses.length ? net.statuses.map((status) => titleCase(status)).join(', ') : null),
+        field('Registrant', net.org),
+        fieldHTML('Abuse contact', contactHtml(net), { wide: true })
+      ].join('');
+      body += `<dl class="field-grid">${fields}</dl>`;
     } else {
-      setPlaying(true);
+      body += `<p class="card__empty">The registration registry did not answer for this address.</p>`;
     }
 
-    window.addEventListener('resize', debounce(() => {
-      fit();
-      if (playing) draw(performance.now());
-    }, 140));
+    if (asn) {
+      const asnMain = joinParts([asn.handle || (registration.asnNumber !== null ? `AS${registration.asnNumber}` : null), asn.name, asn.org]);
+      const metaParts = [];
+      if (asn.registered) metaParts.push(`Registered ${formatDateOnly(asn.registered)}`);
+      if (asn.changed) metaParts.push(`Last changed ${formatDateOnly(asn.changed)}`);
+      if (asn.statuses.length) metaParts.push(asn.statuses.map((status) => titleCase(status)).join(', '));
+      body += `<div class="subrecord">
+        <p class="mono-label">[ ASN REGISTRY ]</p>
+        <p class="subrecord__main">${val(asnMain)}</p>
+        ${metaParts.length ? `<p class="subrecord__meta">${esc(metaParts.join(' · '))}</p>` : ''}
+      </div>`;
+    }
+
+    return `<article class="card info-card">
+      <header class="card__head">
+        <div>
+          <p class="mono-label">[ 04 / REGISTRATION ]</p>
+          <h3 class="card__title">Who registered it.</h3>
+        </div>
+      </header>
+      ${body}
+      <p class="card__note">Registration data comes from the Regional Internet Registry through RDAP. Abuse contacts are published by the registry.</p>
+    </article>`;
   }
 
-  /* ---------- Instances ---------- */
+  /* ---------- Render: raw record ---------- */
 
-  const heroRotatorRoot = $('#hero-rotator');
-  if (heroRotatorRoot) {
-    new AsciiFadeWord(heroRotatorRoot, {
-      words: ['flow.', 'bend.', 'settle.', 'ease.'],
-      reduced
-    });
+  function renderRaw(rec) {
+    const json = JSON.stringify(rec.rawRecord, null, 2);
+    return `<details class="card raw-card">
+      <summary class="raw-card__summary">
+        <span>
+          <span class="mono-label">[ FULL RECORD ]</span>
+          <span class="raw-card__title">Everything we received.</span>
+        </span>
+        <span class="raw-card__toggle" aria-hidden="true">
+          <span class="raw-card__open">Open JSON</span>
+          <span class="raw-card__close">Close JSON</span>
+          <span class="raw-card__plus">+</span>
+        </span>
+      </summary>
+      <div class="raw-card__body">
+        <p class="raw-card__hint">Merged readout plus the raw answers from each source. Copy it or inspect any field.</p>
+        <pre class="raw-json" id="raw-json" tabindex="0">${esc(json)}</pre>
+      </div>
+    </details>`;
   }
 
-  const smootherRoot = $('#smoother-word');
-  if (smootherRoot) {
-    new AsciiHeadline(smootherRoot, {
-      introDuration: 1150,
-      wave: 0.6,
-      reduced
-    });
-  }
+  /* ---------- Render: map ---------- */
 
-  const footerRoot = $('#footer-word');
-  if (footerRoot) {
-    // Keep the footer word fixed while its glyphs keep changing.
-    new AsciiHeadline(footerRoot, {
-      fixedWord: true,
-      reduced
-    });
-  }
+  const mapSlot = $('#map-slot');
 
-  /* ---------- Playground ---------- */
-
-  const playgroundRoot = $('#playground-word');
-  const playgroundForm = $('#ascii-form');
-  const playgroundInput = $('#ascii-input');
-  const playgroundLive = $('#playground-live');
-  const playgroundMeta = $('#playground-meta');
-  const chips = $$('.chip');
-
-  let playground = null;
-
-  function cleanWord(raw) {
-    let value = String(raw == null ? '' : raw);
+  function destroyMap() {
+    if (!state.map) return;
     try {
-      value = value.replace(/[^\p{L}\p{N}\p{M}\s\p{P}]/gu, '');
-    } catch (error) {
-      // Older engines without Unicode property escapes fall back to printable ASCII.
-      value = value.replace(/[^\x20-\x7E]/g, '');
-    }
-    value = value.replace(/\s+/g, ' ').trim();
-    return Array.from(value).slice(0, 14).join('');
+      state.map.remove();
+    } catch (error) { /* ignore */ }
+    state.map = null;
   }
 
-  function currentWord() {
-    return cleanWord(playgroundInput ? playgroundInput.value : '') || 'flow';
-  }
-
-  function syncChips(word) {
-    chips.forEach((chip) => chip.classList.toggle('is-active', chip.dataset.word === word));
-  }
-
-  function announceWord(word) {
-    if (playgroundLive) playgroundLive.textContent = `Showing the word ${word} as ASCII art.`;
-  }
-
-  if (playgroundRoot) {
-    playground = new AsciiHeadline(playgroundRoot, {
-      box: true,
-      boxFill: 0.62,
-      hoverRipple: true,
-      introDuration: 850,
-      wave: 0.62,
-      reduced,
-      placeholder: 'flow',
-      onMeta: (meta) => {
-        if (playgroundMeta) playgroundMeta.textContent = `[ ${meta.cols} × ${meta.rows} ]`;
-      }
-    });
-  }
-
-  if (playgroundForm && playgroundInput) {
-    let inputTimer = 0;
-
-    playgroundForm.addEventListener('submit', (event) => {
-      event.preventDefault();
-      const word = currentWord();
-      playgroundInput.value = word;
-      syncChips(word);
-      if (playground) playground.setWord(word);
-      announceWord(word);
-      playgroundInput.blur();
-    });
-
-    playgroundInput.addEventListener('input', () => {
-      window.clearTimeout(inputTimer);
-      inputTimer = window.setTimeout(() => {
-        const word = currentWord();
-        syncChips(word);
-        if (playground) playground.setWord(word);
-        announceWord(word);
-      }, 140);
-    });
-
-    chips.forEach((chip) => {
-      chip.addEventListener('click', () => {
-        const word = cleanWord(chip.dataset.word || '');
-        if (!word) return;
-        playgroundInput.value = word;
-        syncChips(word);
-        if (playground) playground.setWord(word);
-        announceWord(word);
+  function initMap(lat, lon, rec) {
+    if (!window.L || typeof window.L.map !== 'function') return;
+    const target = $('#ip-map');
+    if (!target) return;
+    try {
+      const mobile = window.matchMedia('(max-width: 720px)').matches;
+      const map = window.L.map(target, {
+        zoomControl: false,
+        attributionControl: false,
+        scrollWheelZoom: false,
+        dragging: !mobile,
+        touchZoom: false,
+        boxZoom: false,
+        keyboard: true,
+        zoomSnap: 0.5,
+        minZoom: 2,
+        maxZoom: 18
       });
+      state.map = map;
+      window.L.control.attribution({ position: 'bottomleft', prefix: false }).addTo(map);
+      window.L.control.zoom({ position: 'bottomright' }).addTo(map);
+      window.L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors'
+      }).addTo(map);
+      const radius = rec.location.city ? 14000 : rec.location.region ? 80000 : 350000;
+      const circle = window.L.circle([lat, lon], {
+        radius,
+        color: '#6ca6ff',
+        weight: 1.2,
+        opacity: 0.7,
+        dashArray: '4 6',
+        fillColor: '#3e80f7',
+        fillOpacity: 0.09,
+        interactive: false
+      }).addTo(map);
+      const icon = window.L.divIcon({
+        className: 'ip-marker',
+        html: '<span class="ip-marker__pulse"></span><span class="ip-marker__dot"></span>',
+        iconSize: [30, 30],
+        iconAnchor: [15, 15]
+      });
+      window.L.marker([lat, lon], { icon, interactive: false, keyboard: false }).addTo(map);
+      // Leaflet needs an initial view before a circle can report its bounds.
+      map.setView([lat, lon], 9, { animate: false });
+      map.fitBounds(circle.getBounds(), { padding: [30, 30], maxZoom: 11 });
+      window.requestAnimationFrame(() => {
+        if (state.map === map) map.invalidateSize();
+      });
+    } catch (error) {
+      destroyMap();
+    }
+  }
+
+  function renderMap(rec) {
+    if (!mapSlot) return;
+    const location = rec.location;
+    if (!validCoords(location.latitude, location.longitude)) {
+      mapSlot.innerHTML = `<article class="card map-card">
+        <header class="card__head">
+          <div><p class="mono-label">[ MAP ]</p><h3 class="card__title">Approximate location.</h3></div>
+          <span class="badge map-badge">Unavailable</span>
+        </header>
+        <div class="map-empty">No coordinates were returned for this address.</div>
+        <p class="card__note">The location sources did not return a point for this IP.</p>
+      </article>`;
+      return;
+    }
+    const coords = formatCoords(location.latitude, location.longitude);
+    const place = joinParts([location.city, location.region, location.country], ', ') || 'an unknown place';
+    const level = location.city ? 'city-level' : location.region ? 'region-level' : 'country-level';
+    const lat = location.latitude.toFixed(5);
+    const lon = location.longitude.toFixed(5);
+    const osmUrl = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=11/${lat}/${lon}`;
+    mapSlot.innerHTML = `<article class="card map-card">
+      <header class="card__head">
+        <div><p class="mono-label">[ MAP ]</p><h3 class="card__title">Approximate location.</h3></div>
+        <span class="badge map-badge">Estimate</span>
+      </header>
+      <div class="map-frame"><div class="map ip-map" id="ip-map" role="img" aria-label="Map showing the approximate location of ${esc(rec.ip)}, near ${esc(place)}"></div></div>
+      <div class="map-meta">
+        <div class="map-coords"><span class="mono-label">Coordinates</span><span class="map-coords__value">${esc(coords)}</span></div>
+        <a class="map-link" href="${esc(osmUrl)}" target="_blank" rel="noopener noreferrer">Open map <span aria-hidden="true">↗</span></a>
+      </div>
+      <p class="card__note">Approximate ${esc(level)} estimate. A VPN, mobile network, or hosting range can place this point far from the device.</p>
+    </article>`;
+    initMap(location.latitude, location.longitude, rec);
+  }
+
+  /* ---------- Render: sources ---------- */
+
+  function renderSources(rec) {
+    const items = rec.sources.map((source) => {
+      const stateLabel = source.state === 'ok' ? 'OK' : source.state === 'partial' ? 'Partial' : 'No answer';
+      return `<li class="source source--${esc(source.state)}">
+        <div class="source__top">
+          <span class="source__dot" aria-hidden="true"></span>
+          <a class="source__name" href="${esc(source.href)}" target="_blank" rel="noopener noreferrer">${esc(source.name)}</a>
+          <span class="source__state">${esc(stateLabel)}</span>
+        </div>
+        <p class="source__role">${esc(source.role)}</p>
+        <p class="source__meta">${esc(source.meta)}</p>
+      </li>`;
+    }).join('');
+    return `<section class="card sources-card" aria-label="Data sources">
+      <header class="card__head">
+        <div><p class="mono-label">[ SOURCES ]</p><h3 class="card__title">What answered.</h3></div>
+        <p class="sources__time mono-label">Checked ${esc(formatDateTime(rec.checkedAt))}</p>
+      </header>
+      <ul class="sources-list">${items}</ul>
+      <p class="card__note">Queries go from your browser to these services. Nothing is stored on this site.</p>
+    </section>`;
+  }
+
+  /* ---------- DOM refs and UI state ---------- */
+
+  const lookupForm = $('#lookup-form');
+  const input = $('#ip-input');
+  const lookupError = $('#lookup-error');
+  const lookupLive = $('#lookup-live');
+  const resultsSection = $('#results');
+  const resultsShell = $('#results-shell');
+  const loadingPanel = $('#result-loading');
+  const loadingIp = $('#loading-ip');
+  const errorPanel = $('#result-error');
+  const errorLabel = $('#error-label');
+  const errorTitle = $('#error-title');
+  const errorText = $('#error-text');
+  const retryButton = $('#retry-button');
+  const resultRoot = $('#result');
+  const summarySlot = $('#summary-slot');
+  const securitySlot = $('#security-slot');
+  const locationSlot = $('#location-slot');
+  const networkSlot = $('#network-slot');
+  const registrationSlot = $('#registration-slot');
+  const rawSlot = $('#raw-slot');
+  const sourcesSlot = $('#sources-slot');
+  const toast = $('#toast');
+  let toastTimer = 0;
+
+  function announce(message) {
+    if (!lookupLive) return;
+    lookupLive.textContent = '';
+    window.setTimeout(() => { lookupLive.textContent = message; }, 30);
+  }
+
+  function showToast(message) {
+    if (!toast) return;
+    toast.textContent = message;
+    toast.classList.add('is-visible');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => toast.classList.remove('is-visible'), 2400);
+  }
+
+  function showInputError(message) {
+    if (!lookupError || !lookupForm || !input) return;
+    lookupError.textContent = message;
+    lookupError.hidden = false;
+    lookupForm.classList.add('is-invalid');
+    input.setAttribute('aria-invalid', 'true');
+  }
+
+  function clearInputError() {
+    if (!lookupError || !lookupForm || !input) return;
+    lookupError.hidden = true;
+    lookupError.textContent = '';
+    lookupForm.classList.remove('is-invalid');
+    input.removeAttribute('aria-invalid');
+  }
+
+  function scrollToResults() {
+    if (!resultsSection) return;
+    resultsSection.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+  }
+
+  function focusInput() {
+    if (!input) return;
+    try {
+      input.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+    } catch (error) { /* ignore */ }
+    const delay = reduced ? 0 : 260;
+    window.setTimeout(() => {
+      input.focus({ preventScroll: true });
+      input.select();
+    }, delay);
+  }
+
+  function showLoading(ip) {
+    destroyMap();
+    if (errorPanel) errorPanel.hidden = true;
+    if (resultRoot) resultRoot.hidden = true;
+    if (loadingIp) loadingIp.textContent = ip;
+    if (loadingPanel) loadingPanel.hidden = false;
+    if (resultsShell) resultsShell.setAttribute('aria-busy', 'true');
+  }
+
+  function showErrorState(title, text, options = {}) {
+    destroyMap();
+    if (loadingPanel) loadingPanel.hidden = true;
+    if (resultRoot) resultRoot.hidden = true;
+    if (errorLabel) errorLabel.textContent = options.label || '[ LOOKUP FAILED ]';
+    if (errorTitle) errorTitle.textContent = title;
+    if (errorText) errorText.textContent = text;
+    if (retryButton) retryButton.hidden = options.retry === false;
+    if (errorPanel) errorPanel.hidden = false;
+    if (resultsShell) resultsShell.setAttribute('aria-busy', 'false');
+  }
+
+  function renderResult(rec) {
+    destroyMap();
+    if (errorPanel) errorPanel.hidden = true;
+    if (loadingPanel) loadingPanel.hidden = true;
+    if (summarySlot) summarySlot.innerHTML = renderSummary(rec);
+    if (securitySlot) securitySlot.innerHTML = renderSecurity(rec);
+    if (locationSlot) locationSlot.innerHTML = renderLocation(rec);
+    if (networkSlot) networkSlot.innerHTML = renderNetwork(rec);
+    if (registrationSlot) registrationSlot.innerHTML = renderRegistration(rec);
+    if (rawSlot) rawSlot.innerHTML = renderRaw(rec);
+    if (sourcesSlot) sourcesSlot.innerHTML = renderSources(rec);
+    if (resultRoot) resultRoot.hidden = false;
+    if (resultsShell) resultsShell.setAttribute('aria-busy', 'false');
+    updateLocalTimes();
+    renderMap(rec);
+  }
+
+  /* ---------- URL and clipboard ---------- */
+
+  function setUrlIp(ip) {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('ip', ip);
+      window.history.replaceState(null, '', url);
+    } catch (error) { /* ignore */ }
+  }
+
+  function shareLink(ip) {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('ip', ip);
+      url.hash = '';
+      return url.toString();
+    } catch (error) {
+      return `${window.location.origin}${window.location.pathname}?ip=${encodeURIComponent(ip)}`;
+    }
+  }
+
+  function fallbackCopy(text) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '-1000px';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    let copied = false;
+    try {
+      copied = typeof document.execCommand === 'function' && document.execCommand('copy');
+    } finally {
+      document.body.removeChild(area);
+    }
+    if (!copied) throw new Error('Copy failed');
+  }
+
+  async function copyText(text, successMessage) {
+    let copied = false;
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch (error) { copied = false; }
+    }
+    if (!copied) {
+      try {
+        fallbackCopy(text);
+        copied = true;
+      } catch (error) { copied = false; }
+    }
+    showToast(copied ? successMessage : 'Could not copy. Select the text and copy it manually.');
+  }
+
+  /* ---------- Lookup flow ---------- */
+
+  async function runLookup(rawInput, options = {}) {
+    const source = options.source || 'form';
+    const value = String(rawInput == null ? '' : rawInput).trim();
+    const parsed = parseIPAddress(value);
+
+    // Every submission takes ownership: older lookups and pending "Use my IP" requests become stale.
+    intentSeq += 1;
+    state.myIpBusy = false;
+    setMyIpBusy(false);
+
+    if (!parsed) {
+      const message = value
+        ? 'That does not look like a valid IP address. Use IPv4 like 8.8.8.8 or IPv6 like 2001:4860:4860::8888.'
+        : 'Enter an IP address to look up.';
+      const hadActive = Boolean(activeLookup);
+      const wasLoading = Boolean(loadingPanel && !loadingPanel.hidden);
+      cancelLookup();
+      showInputError(message);
+      state.requestedIp = value || null;
+      if (source === 'initial' || source === 'initial-param' || hadActive || wasLoading) {
+        state.current = null;
+        showErrorState('That is not a valid IP address.', message, { retry: false });
+        if (options.scroll) scrollToResults();
+      }
+      announce(message);
+      return;
+    }
+
+    clearInputError();
+    if (input) input.value = parsed.normalized;
+    state.requestedIp = parsed.normalized;
+    setUrlIp(parsed.normalized);
+
+    if (parsed.special) {
+      cancelLookup();
+      state.current = null;
+      showErrorState(`${parsed.normalized} is not a public address.`, `${parsed.special} Public lookup sources cannot locate it.`, { retry: false, label: '[ NON-PUBLIC ADDRESS ]' });
+      announce(`${parsed.normalized} is not a public address.`);
+      if (options.scroll) scrollToResults();
+      return;
+    }
+
+    cancelLookup();
+    const controller = new AbortController();
+    activeLookup = controller;
+    const seq = lookupSeq;
+    state.current = null;
+    showLoading(parsed.normalized);
+    announce(`Looking up ${parsed.normalized}.`);
+    if (options.scroll) scrollToResults();
+
+    try {
+      const rec = await gatherLookup(parsed, controller.signal);
+      if (seq !== lookupSeq) return;
+      state.current = rec;
+      renderResult(rec);
+      announce(`Readout ready for ${rec.ip}.`);
+    } catch (error) {
+      if (seq !== lookupSeq) return;
+      if (isAbortError(error)) return;
+      const detail = String(error && error.message ? error.message : '');
+      const message = /No lookup source/i.test(detail)
+        ? 'The lookup sources did not answer. Check your connection, then try again.'
+        : /timed out/i.test(detail)
+          ? 'The lookup sources took too long to answer. Try again.'
+          : 'Something went wrong while reading the sources. Try again.';
+      showErrorState('The sources did not answer.', message, { retry: true });
+      announce('Lookup failed. Try again.');
+    } finally {
+      if (activeLookup === controller) activeLookup = null;
+    }
+  }
+
+  function setMyIpBusy(busy) {
+    $$('[data-use-my-ip]').forEach((button) => { button.disabled = busy; });
+  }
+
+  async function useMyIP() {
+    if (state.myIpBusy) return;
+    const intent = ++intentSeq;
+    const wasLoading = Boolean(loadingPanel && !loadingPanel.hidden);
+    cancelLookup();
+    state.myIpBusy = true;
+    setMyIpBusy(true);
+    announce('Finding your public IP address.');
+    try {
+      const ip = await fetchOwnIP();
+      if (intent !== intentSeq) return;
+      state.myIpBusy = false;
+      setMyIpBusy(false);
+      if (input) input.value = ip;
+      await runLookup(ip, { source: 'myip', scroll: true });
+    } catch (error) {
+      if (intent !== intentSeq) return;
+      state.myIpBusy = false;
+      setMyIpBusy(false);
+      const message = 'Could not detect your public IP address. Enter it above instead.';
+      if (wasLoading) {
+        // Do not strand the page on a loader that belonged to an aborted lookup.
+        state.current = null;
+        showErrorState('Could not find your public IP.', message, { retry: false, label: '[ MY IP UNAVAILABLE ]' });
+        scrollToResults();
+      } else {
+        showInputError(message);
+      }
+      announce(message);
+    } finally {
+      if (intent === intentSeq) {
+        state.myIpBusy = false;
+        setMyIpBusy(false);
+      }
+    }
+  }
+
+  /* ---------- Events ---------- */
+
+  if (lookupForm && input) {
+    lookupForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      runLookup(input.value, { source: 'form', scroll: true });
+    });
+    input.addEventListener('input', () => {
+      if (lookupError && !lookupError.hidden) clearInputError();
+    });
+  }
+
+  $$('[data-example-ip]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const ip = button.dataset.exampleIp;
+      if (!ip || !input) return;
+      input.value = ip;
+      runLookup(ip, { source: 'example', scroll: true });
+    });
+  });
+
+  const torChip = $('[data-example-tor]');
+  if (torChip) {
+    torChip.addEventListener('click', () => {
+      const tor = state.torData;
+      if (!tor || !tor.ips.length) {
+        showToast('The Tor exit list is not ready yet. Try again in a moment.');
+        return;
+      }
+      let index = Math.floor(Math.random() * tor.ips.length);
+      let ip = tor.ips[index];
+      if (tor.ips.length > 1 && state.current && ip === state.current.ip) {
+        index = (index + 1) % tor.ips.length;
+        ip = tor.ips[index];
+      }
+      if (input) input.value = ip;
+      runLookup(ip, { source: 'example', scroll: true });
+    });
+  }
+
+  $$('[data-use-my-ip]').forEach((button) => {
+    button.addEventListener('click', useMyIP);
+  });
+
+  if (resultsShell) {
+    resultsShell.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+      if (target.closest('[data-focus-input]')) {
+        focusInput();
+        return;
+      }
+      const button = target.closest('[data-action]');
+      if (!button || !resultsShell.contains(button)) return;
+      const action = button.dataset.action;
+      if (action === 'retry') {
+        runLookup(state.requestedIp || (input ? input.value : ''), { source: 'retry', scroll: false });
+      } else if (action === 'copy-ip') {
+        if (state.current) copyText(state.current.ip, 'IP copied');
+      } else if (action === 'copy-link') {
+        if (state.current) copyText(shareLink(state.current.ip), 'Link copied');
+      } else if (action === 'copy-json') {
+        if (state.current) copyText(JSON.stringify(state.current.rawRecord, null, 2), 'JSON copied');
+      }
     });
   }
 
   /* ---------- Start ---------- */
 
-  initHeroFilm();
-  initBendStage();
+  window.setInterval(updateLocalTimes, 30000);
+
+  loadTorList().catch(() => { /* the Tor chip stays hidden if the list is unavailable */ });
+
+  let initialValue = '';
+  try {
+    initialValue = (new URLSearchParams(window.location.search).get('ip') || '').trim();
+  } catch (error) { initialValue = ''; }
+  const startValue = initialValue || '8.8.8.8';
+  if (input) input.value = startValue;
+  runLookup(startValue, { source: initialValue ? 'initial-param' : 'initial', scroll: false });
 })();
