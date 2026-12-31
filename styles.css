@@ -1564,6 +1564,12 @@ canvas {
   opacity: 0;
 }
 
+/* The footer wordmark is static, so its swap has no fade or motion. */
+.ascii-word--footer > canvas,
+.ascii-word--footer .ascii-word__fallback {
+  transition: none;
+}
+
 /* ---------- Scroll reveal ---------- */
 
 .motion-ready .reveal {

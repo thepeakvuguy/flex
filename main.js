@@ -161,6 +161,7 @@
       this.hoverRipple = Boolean(options.hoverRipple);
       this.onMeta = typeof options.onMeta === 'function' ? options.onMeta : null;
       this.reduced = Boolean(options.reduced);
+      this.still = Boolean(options.still);
 
       this.wordIndex = 0;
       this.word = this.words ? this.words[0] : ((this.textEl && this.textEl.textContent.trim()) || 'flow');
@@ -194,7 +195,7 @@
         }, { passive: true });
       }
 
-      if (this.reduced) {
+      if (this.reduced || this.still) {
         const paint = () => {
           if (this.refresh()) {
             this.root.classList.add('is-ascii');
@@ -274,7 +275,7 @@
       }
       if (this.textEl) this.textEl.textContent = next;
 
-      if (this.reduced) {
+      if (this.reduced || this.still) {
         if (this.refresh()) {
           this.root.classList.add('is-ascii');
           this.draw(0, true);
@@ -435,9 +436,10 @@
       const cellW = this.cellW;
       const cellH = this.cellH;
       const pad = this.pad;
-      const t = (this.reduced || staticMode) ? 0 : now / 1000;
-      const e = (this.reduced || staticMode) ? 1 : clamp(this.elapsed / (this.introDuration / 1000), 0, 1);
-      const hover = (this.hoverRipple && !this.reduced && !staticMode) ? clamp(1 - (now - this.hoverTime) / 900, 0, 1) : 0;
+      const isStill = this.reduced || this.still || staticMode;
+      const t = isStill ? 0 : now / 1000;
+      const e = isStill ? 1 : clamp(this.elapsed / (this.introDuration / 1000), 0, 1);
+      const hover = (this.hoverRipple && !isStill) ? clamp(1 - (now - this.hoverTime) / 900, 0, 1) : 0;
 
       ctx.clearRect(0, 0, this.padW, this.padH);
 
@@ -451,7 +453,7 @@
           const c = group[j];
           let k = 1;
           let off = 0;
-          if (!this.reduced && !staticMode) {
+          if (!isStill) {
             const local = clamp(e * 1.42 - c.delay, 0, 1);
             k = local * local * (3 - 2 * local);
             if (k <= 0.001) continue;
@@ -1332,8 +1334,8 @@
   const footerRoot = $('#footer-word');
   if (footerRoot) {
     new AsciiHeadline(footerRoot, {
-      introDuration: 950,
-      wave: 0.45,
+      still: true,
+      wave: 0,
       reduced
     });
   }
