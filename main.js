@@ -345,6 +345,7 @@
     requestedIp: null,
     torPromise: null,
     torData: null,
+    vpnHostsPromise: null,
     myIpBusy: false,
     map: null
   };
@@ -452,6 +453,24 @@
       });
     }
     return state.torPromise;
+  }
+
+  // Known VPN provider servers live mostly on hosting ASNs. Live providers
+  // often know a provider's IPv4 servers but not its IPv6 exits on the same
+  // network, so a matching ASN is kept as a "possible" host network.
+  async function loadVpnHosts() {
+    if (!state.vpnHostsPromise) {
+      state.vpnHostsPromise = (async () => {
+        const data = await fetchJSON('data/vpn-host-networks.json', { timeout: 6000, cache: 'no-cache' });
+        const hosts = data && data.hosts && typeof data.hosts === 'object' ? data.hosts : null;
+        if (!hosts || !Object.keys(hosts).length) throw new Error('VPN host list is empty');
+        return hosts;
+      })().catch((error) => {
+        state.vpnHostsPromise = null;
+        throw error;
+      });
+    }
+    return state.vpnHostsPromise;
   }
 
   async function fetchOwnIP() {
@@ -642,7 +661,8 @@
       risk: numOrNull(entry.risk),
       provider: first(entry.provider, entry.organisation),
       organisation: first(entry.organisation),
-      hostname: first(entry.hostname)
+      hostname: first(entry.hostname),
+      operator: first(entry.operator && typeof entry.operator === 'object' ? entry.operator.name : null)
     };
   }
 
@@ -750,7 +770,7 @@
     const ip = parsed.normalized;
     const reverse = reverseDnsName(parsed);
 
-    const [ipqueryR, ipwhoR, infoR, proxyR, rdapR, ptrR, prefixR, torR] = await Promise.all([
+    const [ipqueryR, ipwhoR, infoR, proxyR, rdapR, ptrR, prefixR, torR, vpnHosts] = await Promise.all([
       timed(fetchJSON(`https://api.ipquery.io/${encodeURIComponent(ip)}`, { signal, timeout: 9000 })),
       timed(fetchJSON(`https://ipwho.is/${encodeURIComponent(ip)}`, { signal, timeout: 9000 })),
       timed(fetchJSON(`https://ipinfo.io/widget/demo/${encodeURIComponent(ip)}`, { signal, timeout: 8000 })),
@@ -758,7 +778,8 @@
       timed(fetchJSON(`https://rdap.org/ip/${encodeURIComponent(ip)}`, { signal, timeout: 12000 })),
       timed(fetchJSON(`https://dns.google/resolve?name=${encodeURIComponent(reverse)}&type=PTR`, { signal, timeout: 7000 })),
       timed(fetchJSON(`https://stat.ripe.net/data/prefix-overview/data.json?resource=${encodeURIComponent(ip)}`, { signal, timeout: 9000 })),
-      timed(loadTorList())
+      timed(loadTorList()),
+      loadVpnHosts().catch(() => null)
     ]);
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
 
@@ -890,7 +911,25 @@
     const datacenter = consensus('hosting', false);
     const torDetected = providers.some((provider) => provider.tor === true) || torListed === true;
     const torKnown = providers.some((provider) => provider.tor !== null) || torListed !== null;
-    const vpnService = vpn ? first(ipinfo && ipinfo.service, vpnBrand) : null;
+
+    const vpnHostEntry = vpnHosts && asnNumber !== null && vpnHosts[String(asnNumber)] ? vpnHosts[String(asnNumber)] : null;
+    const vpnHostBrands = vpnHostEntry && vpnHostEntry.brands && typeof vpnHostEntry.brands === 'object'
+      ? Object.entries(vpnHostEntry.brands)
+        .filter((entry) => Number.isFinite(entry[1]) && entry[1] > 0)
+        .sort((a, b) => b[1] - a[1])
+      : [];
+    const vpnHostTop = vpnHostBrands.length ? vpnHostBrands[0] : null;
+    const vpnHostServers = vpnHostEntry ? numOrNull(vpnHostEntry.servers) : null;
+    const vpnHostBrand = vpnHostTop && vpnHostServers && vpnHostTop[1] >= vpnHostServers * 0.8 ? vpnHostTop[0] : null;
+    const vpnHost = !vpn && datacenter !== false && vpnHostServers
+      ? {
+        asn: asnNumber,
+        servers: vpnHostServers,
+        brand: vpnHostBrand,
+        brands: vpnHostBrands.map(([name, count]) => ({ name, count }))
+      }
+      : null;
+    const vpnService = vpn ? first(ipinfo && ipinfo.service, proxycheck && proxycheck.operator, vpnBrand) : null;
 
     const scoreValues = providers
       .map((provider) => provider.risk)
@@ -907,6 +946,7 @@
     } else if (vpn || proxy) {
       score = Math.max(score, 55);
     }
+    if (vpnHost && (score === null || score < 55)) score = 55;
 
     const flaggedBy = {
       vpn: providers.filter((provider) => provider.vpn === true).map((provider) => provider.name),
@@ -927,6 +967,7 @@
       datacenter,
       mobile: flag('is_mobile'),
       vpnService,
+      vpnHost,
       flaggedBy,
       torListed,
       torListCount: tor ? tor.count : null,
@@ -1081,13 +1122,14 @@
     const badges = [`<span class="badge">${parsed.family === 4 ? 'IPv4' : 'IPv6'}</span>`];
     if (security.tor === true) badges.push('<span class="badge badge--danger">Tor exit</span>');
     if (security.vpn === true) badges.push(`<span class="badge badge--elevated">VPN${security.vpnService ? ` · ${esc(security.vpnService)}` : ' flagged'}</span>`);
+    else if (security.vpnHost) badges.push(`<span class="badge badge--elevated">VPN host${security.vpnHost.brand ? ` · ${esc(security.vpnHost.brand)}` : ' network'}</span>`);
     if (security.proxy === true) badges.push('<span class="badge badge--elevated">Proxy flagged</span>');
     if (security.datacenter === true) badges.push('<span class="badge">Datacenter</span>');
     if (security.mobile === true) badges.push('<span class="badge">Mobile</span>');
 
     const flagValues = [security.vpn, security.proxy, security.tor, security.datacenter];
     const allFlagsKnown = flagValues.every((value) => value !== null);
-    const anyFlagOn = flagValues.some((value) => value === true);
+    const anyFlagOn = flagValues.some((value) => value === true) || Boolean(security.vpnHost);
     if (!anyFlagOn) {
       badges.push(allFlagsKnown
         ? '<span class="badge badge--ok">No flags</span>'
@@ -1128,17 +1170,24 @@
     const security = rec.security;
     const risk = security.risk;
     const hasScore = security.score !== null;
+    const vpnHost = security.vpnHost;
+    const vpnPossible = security.vpn !== true && Boolean(vpnHost);
     const signals = [
-      { key: 'vpn', name: 'VPN', state: security.vpn, on: security.vpnService || 'Flagged', off: 'Not flagged', tone: 'alert' },
+      { key: 'vpn', name: 'VPN', state: security.vpn, on: security.vpnService || 'Flagged', off: 'Not flagged', tone: 'alert', possible: vpnPossible ? `Possible · ${vpnHost.brand ? `${vpnHost.brand} host` : 'host network'}` : null },
       { key: 'proxy', name: 'Proxy', state: security.proxy, on: 'Flagged', off: 'Not flagged', tone: 'alert' },
       { key: 'tor', name: 'Tor', state: security.tor, on: 'Exit node', off: 'Not listed', tone: 'danger' },
       { key: 'datacenter', name: 'Datacenter', state: security.datacenter, on: 'Yes', off: 'No', tone: 'info' }
     ];
     const signalHtml = signals.map((signal) => {
-      const stateClass = signal.state === true ? `signal--on signal--${signal.tone}` : signal.state === false ? 'signal--off' : 'signal--unknown';
-      const text = signal.state === true ? signal.on : signal.state === false ? signal.off : 'Unknown';
+      const isPossible = Boolean(signal.possible) && signal.state !== true;
+      const stateClass = signal.state === true || isPossible ? `signal--on signal--${signal.tone}${isPossible ? ' signal--possible' : ''}` : signal.state === false ? 'signal--off' : 'signal--unknown';
+      const text = signal.state === true ? signal.on : isPossible ? signal.possible : signal.state === false ? signal.off : 'Unknown';
       const sources = security.flaggedBy && security.flaggedBy[signal.key] ? security.flaggedBy[signal.key] : [];
-      const title = sources.length ? ` title="Flagged by ${esc(sources.join(', '))}"` : '';
+      let title = sources.length ? ` title="Flagged by ${esc(sources.join(', '))}"` : '';
+      if (isPossible && signal.key === 'vpn' && vpnHost) {
+        const names = vpnHost.brands.map((entry) => `${entry.name} (${entry.count})`).join(', ');
+        if (names) title = ` title="${esc(`AS${vpnHost.asn} hosts ${vpnHost.servers} known VPN servers: ${names}`)}"`;
+      }
       return `<li class="signal ${stateClass}"${title}><span class="signal__head"><span class="signal__dot" aria-hidden="true"></span>${esc(signal.name)}</span><span class="signal__value">${esc(text)}</span></li>`;
     }).join('');
 

@@ -1419,6 +1419,15 @@ canvas {
   box-shadow: 0 0 0 3px rgba(235, 162, 109, 0.15);
 }
 
+.signal--possible .signal__dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--elevated), 0 0 0 3px rgba(235, 162, 109, 0.12);
+}
+
+.signal--possible .signal__value {
+  color: var(--elevated);
+}
+
 .signal--danger {
   border-color: rgba(240, 141, 141, 0.3);
   background: rgba(240, 141, 141, 0.07);
