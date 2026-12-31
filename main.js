@@ -161,7 +161,8 @@
       this.hoverRipple = Boolean(options.hoverRipple);
       this.onMeta = typeof options.onMeta === 'function' ? options.onMeta : null;
       this.reduced = Boolean(options.reduced);
-      this.still = Boolean(options.still);
+      // Anchors the word in place; its glyphs still change over time.
+      this.fixedWord = Boolean(options.fixedWord);
 
       this.wordIndex = 0;
       this.word = this.words ? this.words[0] : ((this.textEl && this.textEl.textContent.trim()) || 'flow');
@@ -195,7 +196,7 @@
         }, { passive: true });
       }
 
-      if (this.reduced || this.still) {
+      if (this.reduced) {
         const paint = () => {
           if (this.refresh()) {
             this.root.classList.add('is-ascii');
@@ -275,7 +276,7 @@
       }
       if (this.textEl) this.textEl.textContent = next;
 
-      if (this.reduced || this.still) {
+      if (this.reduced) {
         if (this.refresh()) {
           this.root.classList.add('is-ascii');
           this.draw(0, true);
@@ -297,7 +298,7 @@
       this.lastFrame = now;
       this.elapsed += dt;
 
-      if (this.words && this.words.length > 1) {
+      if (!this.fixedWord && this.words && this.words.length > 1) {
         if (!this.lastSwitch) this.lastSwitch = now + this.interval;
         if (now >= this.lastSwitch) {
           this.lastSwitch = now + this.interval;
@@ -436,10 +437,10 @@
       const cellW = this.cellW;
       const cellH = this.cellH;
       const pad = this.pad;
-      const isStill = this.reduced || this.still || staticMode;
-      const t = isStill ? 0 : now / 1000;
-      const e = isStill ? 1 : clamp(this.elapsed / (this.introDuration / 1000), 0, 1);
-      const hover = (this.hoverRipple && !isStill) ? clamp(1 - (now - this.hoverTime) / 900, 0, 1) : 0;
+      const isFrozen = this.reduced || staticMode;
+      const t = isFrozen ? 0 : now / 1000;
+      const e = (isFrozen || this.fixedWord) ? 1 : clamp(this.elapsed / (this.introDuration / 1000), 0, 1);
+      const hover = (this.hoverRipple && !isFrozen && !this.fixedWord) ? clamp(1 - (now - this.hoverTime) / 900, 0, 1) : 0;
 
       ctx.clearRect(0, 0, this.padW, this.padH);
 
@@ -453,14 +454,14 @@
           const c = group[j];
           let k = 1;
           let off = 0;
-          if (!isStill) {
+          if (!isFrozen) {
             const local = clamp(e * 1.42 - c.delay, 0, 1);
             k = local * local * (3 - 2 * local);
             if (k <= 0.001) continue;
             off = (1 - k) * cellH * rows * 0.52 * (0.35 + 0.65 * c.salt);
           }
 
-          const waveY = this.wave ? cellH * 0.62 * swell * (0.3 + 0.7 * c.fill) * (0.55 + 0.45 * Math.min(1, e * 1.5)) : 0;
+          const waveY = (!this.fixedWord && this.wave) ? cellH * 0.62 * swell * (0.3 + 0.7 * c.fill) * (0.55 + 0.45 * Math.min(1, e * 1.5)) : 0;
           let hy = 0;
           if (hover > 0.001) {
             const dx = u - this.focusX;
@@ -1333,9 +1334,9 @@
 
   const footerRoot = $('#footer-word');
   if (footerRoot) {
+    // Keep the footer word fixed while its glyphs keep changing.
     new AsciiHeadline(footerRoot, {
-      still: true,
-      wave: 0,
+      fixedWord: true,
       reduced
     });
   }
