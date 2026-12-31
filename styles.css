@@ -1510,14 +1510,14 @@ canvas {
   --footer-word-size: clamp(6.4rem, 29vw, 25rem);
   --footer-line: 0.78;
   position: relative;
-  height: calc(var(--footer-line) * 0.5em + clamp(1.4rem, 3vw, 2.6rem));
+  height: calc(var(--footer-line) * 0.7em + clamp(1.4rem, 3vw, 2.6rem));
   padding-top: clamp(1.4rem, 3vw, 2.6rem);
   overflow: hidden;
   font-size: var(--footer-word-size);
   text-align: center;
 }
 
-/* The wrapper shows only the top half of the word, so the rest sits below
+/* The wrapper shows the top 70% of the word, so the rest sits below
    the bottom edge of the page like a wordmark rising out of the frame. */
 .ascii-word--footer {
   position: relative;
@@ -1525,6 +1525,7 @@ canvas {
   width: 100%;
   height: calc(var(--footer-line) * 1em);
   color: var(--accent);
+  opacity: 0.6;
   font-family: var(--display);
   font-size: 1em;
   font-weight: 500;
