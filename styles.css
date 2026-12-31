@@ -38,22 +38,6 @@
   font-display: swap;
 }
 
-@font-face {
-  font-family: "SF Pro Display";
-  src: url("fonts/sf-pro-display-medium.woff2") format("woff2");
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "SF Pro Display";
-  src: url("fonts/sf-pro-display-semibold.woff2") format("woff2");
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-}
-
 :root {
   --black: #000000;
   --white: #f5f5f7;
@@ -63,7 +47,6 @@
   --accent: #f5eadb;
   --accent-strong: #fff8ec;
   --line: rgba(245, 245, 247, 0.14);
-  --line-strong: rgba(245, 245, 247, 0.24);
   --gutter: clamp(1.25rem, 4vw, 3.5rem);
   --display: "DM Sans", "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
   --sans: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
@@ -79,10 +62,32 @@
 }
 
 html {
+  color-scheme: dark;
   background: var(--black);
   scroll-behavior: smooth;
   scroll-padding-top: 88px;
+  scrollbar-color: #3b3834 var(--black);
+  scrollbar-width: thin;
   -webkit-text-size-adjust: 100%;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--black);
+}
+
+::-webkit-scrollbar-thumb {
+  border: 2px solid var(--black);
+  border-radius: 999px;
+  background: #3b3834;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #5a554e;
 }
 
 body {
@@ -781,7 +786,7 @@ canvas {
   border-radius: 28px;
   background: radial-gradient(120% 90% at 50% 45%, #151413 0%, #0b0b0c 55%, #070708 100%);
   box-shadow: 0 40px 100px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  touch-action: none;
+  touch-action: pan-y;
 }
 
 .bend-card::before {
@@ -800,11 +805,84 @@ canvas {
   height: 100%;
   cursor: grab;
   outline-offset: -6px;
-  touch-action: none;
+  touch-action: pan-y;
 }
 
 .bend-card.is-bending .bend-card__canvas {
   cursor: grabbing;
+}
+
+/* Touch users pull this handle, so a swipe on the rest of the card scrolls the page. */
+.bend-card__handle {
+  position: absolute;
+  bottom: 58px;
+  left: 50%;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: 48px;
+  height: 32px;
+  border: 1px solid rgba(245, 234, 219, 0.2);
+  border-radius: 999px;
+  background: rgba(14, 14, 15, 0.72);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  color: var(--accent);
+  cursor: grab;
+  touch-action: none;
+  transform: translateX(-50%);
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  transition: border-color 0.25s ease, background 0.25s ease;
+}
+
+.bend-card__handle i {
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-top: 1.6px solid currentColor;
+  border-left: 1.6px solid currentColor;
+  opacity: 0.85;
+}
+
+.bend-card__handle i:first-child {
+  transform: translateY(3px) rotate(45deg);
+}
+
+.bend-card__handle i:last-child {
+  transform: translateY(-3px) rotate(225deg);
+}
+
+.bend-card.is-bending .bend-card__handle {
+  border-color: rgba(245, 234, 219, 0.42);
+  background: rgba(38, 34, 29, 0.82);
+  cursor: grabbing;
+}
+
+.bend-card.is-static .bend-card__canvas {
+  cursor: default;
+}
+
+.bend-card.is-static .bend-card__handle {
+  display: none;
+}
+
+.bend-hint--touch {
+  display: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .bend-hint--pointer {
+    display: none;
+  }
+
+  .bend-hint--touch {
+    display: inline;
+  }
 }
 
 .bend-card__top,
@@ -844,6 +922,17 @@ canvas {
 .bend-card__readout {
   color: var(--soft-white);
   white-space: nowrap;
+}
+
+/* Two classes so this wins over the shared .ascii-art rule further down. */
+.bend-card .bend-card__fallback {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: none;
+  max-width: calc(100% - 32px);
+  margin: 0;
+  transform: translate(-50%, -50%);
 }
 
 /* ---------- Shift section ---------- */
@@ -1144,12 +1233,13 @@ canvas {
   border: 1px solid rgba(245, 245, 247, 0.12);
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.035);
-  transition: border-color 0.25s ease, background 0.25s ease;
+  transition: border-color 0.25s ease, background 0.25s ease, box-shadow 0.25s ease;
 }
 
 .playground__form:focus-within {
   border-color: rgba(245, 234, 219, 0.42);
   background: rgba(255, 255, 255, 0.05);
+  box-shadow: 0 0 0 3px rgba(245, 234, 219, 0.16);
 }
 
 .playground__prompt {
@@ -1451,6 +1541,14 @@ canvas {
   }
 }
 
+@media (min-width: 721px) and (max-width: 1060px) {
+  .card--elastic .ascii-art,
+  .card--settle .ascii-art {
+    justify-self: end;
+    font-size: clamp(0.8rem, 1.55vw, 1.05rem);
+  }
+}
+
 @media (max-width: 940px) {
   .topbar {
     padding: 12px var(--gutter);
@@ -1637,6 +1735,10 @@ canvas {
   .bend-card__bottom .mono-label {
     font-size: 0.54rem;
     letter-spacing: 0.12em;
+  }
+
+  .bend-card__handle {
+    bottom: 50px;
   }
 
   .shift {
@@ -1831,9 +1933,36 @@ canvas {
   }
 }
 
+/* ---------- No script ---------- */
+
+html:not(.js) .hero__ascii,
+html:not(.js) .hero__meta,
+html:not(.js) .ascii-word > canvas,
+html:not(.js) .playground__form,
+html:not(.js) .playground__chips,
+html:not(.js) .playground__status,
+html:not(.js) .playground__hint,
+html:not(.js) .bend-card__canvas,
+html:not(.js) .bend-card__handle,
+html:not(.js) .bend-card__hint {
+  display: none;
+}
+
+html:not(.js) .bend-card__fallback {
+  display: block;
+}
+
 /* ---------- Reduced motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {
+  .bend-card__canvas {
+    cursor: default;
+  }
+
+  .bend-card__handle {
+    display: none;
+  }
+
   html {
     scroll-behavior: auto;
   }
@@ -1858,6 +1987,7 @@ canvas {
   .card,
   .btn,
   .topbar__cta,
+  .bend-card__handle,
   .ascii-word > canvas,
   .ascii-word__text {
     transition: none !important;

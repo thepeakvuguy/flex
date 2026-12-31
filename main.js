@@ -186,14 +186,7 @@
       cancelAnimationFrame(this.raf);
     }
 
-    showStatic() {
-      if (this.settled) return;
-      if (!this.ready && !this.refresh()) return;
-      this.root.classList.add('is-ascii');
-      this.draw(0, true);
-    }
-
-    setWord(word, options = {}) {
+    setWord(word) {
       const next = word && word.trim().length ? word.trim() : this.fallbackWord;
       this.word = next;
       if (this.words) {
@@ -215,7 +208,7 @@
       this.refresh();
       this.elapsed = 0;
       if (this.visible) this.start();
-      if (options.force && this.playing) this.draw(performance.now());
+      if (this.playing) this.draw(performance.now());
     }
 
     loop(now) {
@@ -715,7 +708,6 @@
     let grabU = 0.5;
     let dragStartY = 0;
     let dragStartVal = 0;
-    let visible = false;
     let playing = false;
     let raf = 0;
     let lastFrame = 0;
@@ -743,6 +735,35 @@
       ctx.font = `500 ${fontPx.toFixed(1)}px ${GLYPH_STACK}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+    }
+
+    function resolveState(curve, isDragging, velocity) {
+      let name = 'Rest';
+      if (isDragging) name = 'Bending';
+      else if (curve > 0.02) name = 'Bending';
+      else if (curve > 0.004 && Math.abs(velocity) > 0.01) name = 'Settling';
+      if (curve < 0.006 && Math.abs(velocity) < 0.03 && !isDragging) name = 'Rest';
+      return name;
+    }
+
+    function syncUI(stateName, curve, signedValue) {
+      if (stateName !== lastState) {
+        lastState = stateName;
+        if (stateEl) {
+          stateEl.textContent = stateName;
+          stateEl.dataset.state = stateName.toLowerCase();
+        }
+      }
+      const nextReadout = `Curve ${curve.toFixed(2)}`;
+      if (nextReadout !== lastReadout) {
+        lastReadout = nextReadout;
+        if (readoutEl) readoutEl.textContent = nextReadout;
+      }
+      if (reduced) return;
+      // Up is the higher slider value, so a ribbon bent upward reads as a positive number.
+      canvas.setAttribute('aria-valuenow', clamp(-signedValue, -1, 1).toFixed(2));
+      const direction = signedValue < 0 ? 'up' : 'down';
+      canvas.setAttribute('aria-valuetext', stateName === 'Rest' ? 'Resting' : `${stateName} ${direction}, curve ${curve.toFixed(2)}`);
     }
 
     function draw(now) {
@@ -805,26 +826,7 @@
       }
 
       const curve = Math.abs(value);
-      let stateName = 'Rest';
-      if (dragging) stateName = 'Bending';
-      else if (curve > 0.02) stateName = 'Bending';
-      else if (curve > 0.004 && Math.abs(vel) > 0.01) stateName = 'Settling';
-      if (curve < 0.006 && Math.abs(vel) < 0.03 && !dragging) stateName = 'Rest';
-
-      if (stateName !== lastState) {
-        lastState = stateName;
-        if (stateEl) {
-          stateEl.textContent = stateName;
-          stateEl.dataset.state = stateName.toLowerCase();
-        }
-      }
-      const nextReadout = `Curve ${curve.toFixed(2)}`;
-      if (nextReadout !== lastReadout) {
-        lastReadout = nextReadout;
-        if (readoutEl) readoutEl.textContent = nextReadout;
-      }
-      canvas.setAttribute('aria-valuenow', value.toFixed(2));
-      canvas.setAttribute('aria-valuetext', stateName === 'Rest' ? 'Resting' : `${stateName}, curve ${curve.toFixed(2)}`);
+      syncUI(resolveState(curve, dragging, vel), curve, value);
     }
 
     function loop(now) {
@@ -847,11 +849,6 @@
     }
 
     function setPlaying(next) {
-      visible = next;
-      if (reduced) {
-        if (visible) draw(performance.now());
-        return;
-      }
       if (next === playing) return;
       playing = next;
       if (next) {
@@ -865,7 +862,17 @@
 
     fit();
     if (reduced) {
-      canvas.tabIndex = -1;
+      // The ribbon stays as a still picture, so the slider role and handle are removed.
+      card.classList.add('is-static');
+      canvas.removeAttribute('role');
+      canvas.removeAttribute('tabindex');
+      canvas.removeAttribute('aria-valuemin');
+      canvas.removeAttribute('aria-valuemax');
+      canvas.removeAttribute('aria-valuenow');
+      canvas.removeAttribute('aria-valuetext');
+      canvas.setAttribute('aria-hidden', 'true');
+      const hintEl = $('.bend-card__hint', card);
+      if (hintEl) hintEl.textContent = 'Reduced motion — still';
       draw(0);
       window.addEventListener('resize', debounce(() => {
         fit();
@@ -874,25 +881,40 @@
       return;
     }
 
-    canvas.addEventListener('pointerdown', (event) => {
+    const handle = $('#bend-handle', card);
+
+    function beginDrag(event, useCenter) {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
       dragging = true;
       keyValue = 0;
-      grabU = clamp((event.clientX - canvas.getBoundingClientRect().left) / Math.max(1, W), 0.08, 0.92);
+      grabU = useCenter ? 0.5 : clamp((event.clientX - canvas.getBoundingClientRect().left) / Math.max(1, W), 0.08, 0.92);
       dragStartY = event.clientY;
       dragStartVal = value;
       target = value;
       card.classList.add('is-bending');
       try {
-        canvas.setPointerCapture(event.pointerId);
+        card.setPointerCapture(event.pointerId);
       } catch (error) { /* pointer capture is optional */ }
-      event.preventDefault();
+      if (event.cancelable) event.preventDefault();
+    }
+
+    // On touch screens a swipe on the card scrolls the page. Only the handle bends the ribbon.
+    canvas.addEventListener('pointerdown', (event) => {
+      if (event.pointerType === 'touch') return;
+      beginDrag(event, false);
     });
 
-    canvas.addEventListener('pointermove', (event) => {
+    if (handle) {
+      handle.addEventListener('pointerdown', (event) => {
+        beginDrag(event, true);
+      });
+    }
+
+    card.addEventListener('pointermove', (event) => {
       if (!dragging) return;
       const dy = (event.clientY - dragStartY) / Math.max(1, H);
       target = clamp(dragStartVal + dy * 2.4, -0.85, 0.85);
-      event.preventDefault();
+      if (event.cancelable) event.preventDefault();
     });
 
     function endDrag(event) {
@@ -902,31 +924,35 @@
       card.classList.remove('is-bending');
       if (event && event.pointerId !== undefined) {
         try {
-          canvas.releasePointerCapture(event.pointerId);
+          card.releasePointerCapture(event.pointerId);
         } catch (error) { /* pointer capture is optional */ }
       }
     }
-    canvas.addEventListener('pointerup', endDrag);
-    canvas.addEventListener('pointercancel', endDrag);
+    card.addEventListener('pointerup', endDrag);
+    card.addEventListener('pointercancel', endDrag);
 
     canvas.addEventListener('keydown', (event) => {
-      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-        event.preventDefault();
-        grabU = 0.5;
-        const step = event.key === 'ArrowUp' ? -0.15 : 0.15;
-        keyValue = clamp(keyValue + step, -0.85, 0.85);
-        target = keyValue;
-      } else if (event.key === 'Home' || event.key === 'Escape' || event.key === ' ' || event.key === 'Enter') {
-        event.preventDefault();
-        keyValue = 0;
-        target = 0;
-        grabU = 0.5;
-      }
+      const step = 0.15;
+      let next = null;
+      if (event.key === 'ArrowUp' || event.key === 'ArrowRight') next = clamp(keyValue - step, -0.85, 0.85);
+      else if (event.key === 'ArrowDown' || event.key === 'ArrowLeft') next = clamp(keyValue + step, -0.85, 0.85);
+      else if (event.key === 'Home') next = 0.85;
+      else if (event.key === 'End') next = -0.85;
+      else if (event.key === 'Escape' || event.key === ' ' || event.key === 'Enter') next = 0;
+      if (next === null) return;
+      event.preventDefault();
+      keyValue = next;
+      target = keyValue;
+      grabU = 0.5;
+      const curve = Math.abs(keyValue);
+      syncUI(resolveState(curve, false, 0), curve, keyValue);
     });
 
     canvas.addEventListener('blur', () => {
       keyValue = 0;
       target = 0;
+      grabU = 0.5;
+      syncUI('Rest', 0, 0);
     });
 
     if ('IntersectionObserver' in window) {
@@ -990,8 +1016,15 @@
   let playground = null;
 
   function cleanWord(raw) {
-    const value = String(raw == null ? '' : raw).replace(/[^\x20-\x7E]/g, '').replace(/\s+/g, ' ').trim();
-    return value.slice(0, 14);
+    let value = String(raw == null ? '' : raw);
+    try {
+      value = value.replace(/[^\p{L}\p{N}\p{M}\s\p{P}]/gu, '');
+    } catch (error) {
+      // Older engines without Unicode property escapes fall back to printable ASCII.
+      value = value.replace(/[^\x20-\x7E]/g, '');
+    }
+    value = value.replace(/\s+/g, ' ').trim();
+    return Array.from(value).slice(0, 14).join('');
   }
 
   function currentWord() {
@@ -1029,7 +1062,7 @@
       const word = currentWord();
       playgroundInput.value = word;
       syncChips(word);
-      if (playground) playground.setWord(word, { force: true });
+      if (playground) playground.setWord(word);
       announceWord(word);
       playgroundInput.blur();
     });
@@ -1039,7 +1072,7 @@
       inputTimer = window.setTimeout(() => {
         const word = currentWord();
         syncChips(word);
-        if (playground) playground.setWord(word, { force: true });
+        if (playground) playground.setWord(word);
         announceWord(word);
       }, 140);
     });
@@ -1050,7 +1083,7 @@
         if (!word) return;
         playgroundInput.value = word;
         syncChips(word);
-        if (playground) playground.setWord(word, { force: true });
+        if (playground) playground.setWord(word);
         announceWord(word);
       });
     });

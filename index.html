@@ -9,10 +9,11 @@
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preload" href="fonts/dm-sans-medium.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/sf-pro-text-regular.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="fonts/sf-pro-display-medium.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/sf-pro-display-regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/sf-pro-text-medium.woff2" as="font" type="font/woff2" crossorigin>
   <script>document.documentElement.classList.add('js');</script>
-  <link rel="stylesheet" href="styles.css?v=28">
-  <script src="main.js?v=28" defer></script>
+  <link rel="stylesheet" href="styles.css?v=30">
+  <script src="main.js?v=30" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -106,12 +107,24 @@
 
         <div class="bend-card reveal" style="--reveal-delay:100ms">
           <div class="bend-card__top">
-            <span class="mono-label">ASCII ribbon / live</span>
+            <span class="mono-label">ASCII ribbon</span>
             <span class="mono-label bend-card__state" id="bend-state">Rest</span>
           </div>
-          <canvas class="bend-card__canvas" id="bend-canvas" tabindex="0" role="slider" aria-label="Bend the ASCII ribbon" aria-valuemin="-1" aria-valuemax="1" aria-valuenow="0" aria-valuetext="Resting"></canvas>
+          <canvas class="bend-card__canvas" id="bend-canvas" tabindex="0" role="slider" aria-label="Bend the ASCII ribbon" aria-orientation="vertical" aria-valuemin="-1" aria-valuemax="1" aria-valuenow="0" aria-valuetext="Resting"></canvas>
+          <pre class="ascii-art bend-card__fallback" aria-hidden="true">                                       -
+         -=*#%#*+=-               =#%@%*
+    :=*##*+=-  :-+*%%*=        +#%*=
+--*#*=:               +%@*- =##+
+#*=                      =*%#=
+  +%%+                =*#+: -+**+-
+     =#%%*=:   :-=+***+:       :+##*+=-
+        :=+*#%%#*+=-                =+**</pre>
+          <span class="bend-card__handle" id="bend-handle" aria-hidden="true"><i></i><i></i></span>
           <div class="bend-card__bottom">
-            <span class="mono-label">Drag to bend — or use ↑ ↓</span>
+            <span class="mono-label bend-card__hint">
+              <span class="bend-hint bend-hint--pointer">Drag to bend — or use ↑ ↓</span>
+              <span class="bend-hint bend-hint--touch">Pull ↕ to bend</span>
+            </span>
             <span class="mono-label bend-card__readout" id="bend-readout">Curve 0.00</span>
           </div>
         </div>
