@@ -7,7 +7,7 @@
   const TAU = Math.PI * 2;
   const GLYPH_STACK = 'ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
   const ALPHABET = '.,:~-=+x*svO08#%MW@';
-  const PALETTE = ['#8c7d68', '#a4947c', '#bfae93', '#d6c4a7', '#e8d5b7', '#f5e6cf', '#fff4e4', '#fffaf3'];
+  const PALETTE = ['#4e6280', '#617896', '#7990ad', '#91a7c2', '#aac0d8', '#c4d6ea', '#deebf8', '#f3f8ff'];
 
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
   const smoothstep = (a, b, value) => {
@@ -54,6 +54,93 @@
     revealItems.forEach((item) => revealObserver.observe(item));
   }
 
+  /* ---------- Shared ASCII rasterisation ---------- */
+
+  function buildGlyphAtlas(cellW, cellH, dpr) {
+    const swCss = cellW * 1.8;
+    const shCss = cellH * 1.56;
+    const swDev = Math.max(2, Math.ceil(swCss * dpr));
+    const shDev = Math.max(2, Math.ceil(shCss * dpr));
+    const atlas = document.createElement('canvas');
+    atlas.width = swDev * ALPHABET.length;
+    atlas.height = shDev * PALETTE.length;
+    const brush = atlas.getContext('2d');
+    if (brush) {
+      brush.textAlign = 'center';
+      brush.textBaseline = 'middle';
+      brush.font = `700 ${Math.max(4, Math.round(cellH * 1.22 * dpr))}px ${GLYPH_STACK}`;
+      for (let p = 0; p < PALETTE.length; p += 1) {
+        brush.fillStyle = PALETTE[p];
+        for (let a = 0; a < ALPHABET.length; a += 1) {
+          brush.fillText(ALPHABET[a], (a + 0.5) * swDev, (p + 0.52) * shDev, swDev * 0.94);
+        }
+      }
+    }
+    return { atlas, swCss, shCss, swDev, shDev };
+  }
+
+  // Set a word in DM Sans on a 5x mask per grid cell and return its alpha data.
+  function rasteriseWordMask(word, options) {
+    const { cols, rows, W, H, fontSizeCss, family, weight, letterSpacing, box, boxFill } = options;
+    const m = document.createElement('canvas');
+    m.width = cols * 5;
+    m.height = rows * 5;
+    const g = m.getContext('2d', { willReadFrequently: true });
+    if (!g) return null;
+
+    g.fillStyle = '#ffffff';
+    g.textAlign = 'left';
+    g.textBaseline = 'alphabetic';
+    try {
+      g.letterSpacing = `${letterSpacing}px`;
+    } catch (error) { /* older canvas engines ignore letter spacing */ }
+    g.font = `${weight} 100px ${family}`;
+
+    const metrics = g.measureText(word);
+    const ascent = Math.max(1, metrics.actualBoundingBoxAscent || 75);
+    const descent = Math.max(0, metrics.actualBoundingBoxDescent || 20);
+    const bboxLeft = metrics.actualBoundingBoxLeft || 0;
+    const bboxRight = metrics.actualBoundingBoxRight || metrics.width;
+    const bboxW = Math.max(1, bboxLeft + bboxRight);
+    const bboxH = Math.max(1, ascent + descent);
+
+    let scaleX;
+    let scaleY;
+    if (box) {
+      // Fit by height, then shrink if a long word would pass the side margins.
+      // Scale X and Y separately so the word keeps its natural shape in CSS pixels.
+      const naturalAspect = bboxW / bboxH;
+      let hFrac = boxFill;
+      if (hFrac * (H / W) * naturalAspect > 0.92) {
+        hFrac = (0.92 * W) / (H * naturalAspect);
+      }
+      const wFrac = hFrac * (H / W) * naturalAspect;
+      scaleX = (m.width * wFrac) / bboxW;
+      scaleY = (m.height * hFrac) / bboxH;
+    } else {
+      const cssW = (bboxW / 100) * fontSizeCss;
+      const cssH = (bboxH / 100) * fontSizeCss;
+      const widthFrac = clamp(cssW / W, 0.7, 0.985);
+      const heightFrac = clamp(cssH / H, 0.42, 0.96);
+      scaleX = (m.width * widthFrac) / bboxW;
+      scaleY = (m.height * heightFrac) / bboxH;
+    }
+    const tx = (m.width - bboxW * scaleX) / 2 + bboxLeft * scaleX;
+    const ty = (m.height - bboxH * scaleY) / 2 + ascent * scaleY;
+
+    g.setTransform(scaleX, 0, 0, scaleY, tx, ty);
+    g.fillText(word, 0, 0);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+
+    return {
+      data: g.getImageData(0, 0, m.width, m.height).data,
+      maskWidth: m.width,
+      advance(text) {
+        return tx + g.measureText(text).width * scaleX;
+      }
+    };
+  }
+
   /* ---------- ASCII headline renderer ----------
      A word is set in DM Sans on a hidden mask, sampled into a character
      grid, then drawn from a pre-built glyph atlas. The HTML text stays in
@@ -72,7 +159,6 @@
       this.wave = options.wave === undefined ? 1 : options.wave;
       this.boxFill = options.boxFill || 0.64;
       this.hoverRipple = Boolean(options.hoverRipple);
-      this.settle = options.settle || null;
       this.onMeta = typeof options.onMeta === 'function' ? options.onMeta : null;
       this.reduced = Boolean(options.reduced);
 
@@ -85,8 +171,6 @@
       this.visible = false;
       this.playing = false;
       this.activated = false;
-      this.settling = false;
-      this.settled = false;
       this.elapsed = 0;
       this.lastFrame = 0;
       this.raf = 0;
@@ -97,9 +181,6 @@
       this.atlas = null;
 
       if (!this.canvas || !this.ctx || !this.textEl) return;
-
-      // Reduced motion: the footer wordmark is complete as plain text.
-      if (this.reduced && this.settle) return;
 
       if (this.hoverRipple && !this.reduced) {
         const stage = root.closest('.playground__stage') || root;
@@ -133,14 +214,12 @@
 
       if (document.fonts && document.fonts.ready) {
         document.fonts.ready.then(() => {
-          if (this.settled) return;
           if (!this.visible && !this.activated) return;
           if (this.refresh() && this.playing) this.draw(performance.now());
         }).catch(() => {});
       }
 
       window.addEventListener('resize', debounce(() => {
-        if (this.settled) return;
         if (this.refresh() && this.playing) this.draw(performance.now());
       }, 160));
     }
@@ -154,9 +233,9 @@
       this.io = new IntersectionObserver((entries) => {
         entries.forEach((entry) => {
           this.visible = entry.isIntersecting;
-          if (this.visible && !this.settled) {
+          if (this.visible) {
             this.start();
-          } else if (!this.visible && this.playing) {
+          } else if (this.playing) {
             this.pause();
           }
         });
@@ -165,7 +244,7 @@
     }
 
     start() {
-      if (this.reduced || this.settled) return;
+      if (this.reduced) return;
       if (!this.ready && !this.refresh()) return;
       if (!this.activated) {
         this.activated = true;
@@ -196,7 +275,6 @@
       if (this.textEl) this.textEl.textContent = next;
 
       if (this.reduced) {
-        if (this.settle) return;
         if (this.refresh()) {
           this.root.classList.add('is-ascii');
           this.draw(0, true);
@@ -204,7 +282,6 @@
         return;
       }
 
-      if (this.settled) return;
       this.refresh();
       this.elapsed = 0;
       if (this.visible) this.start();
@@ -234,27 +311,6 @@
       }
 
       this.draw(now);
-
-      if (this.settle && !this.settled) {
-        const holdEnd = this.introDuration / 1000 + this.settle.hold / 1000;
-        if (this.elapsed >= holdEnd) {
-          if (!this.settling) {
-            this.settling = true;
-            this.root.classList.add('is-settling');
-          }
-          if (this.elapsed >= holdEnd + this.settle.fadeMs / 1000 + 0.05) {
-            this.finishSettle();
-          }
-        }
-      }
-    }
-
-    finishSettle() {
-      this.settled = true;
-      this.settling = false;
-      this.pause();
-      this.root.classList.remove('is-ascii', 'is-settling');
-      this.root.classList.add('is-settled');
     }
 
     refresh() {
@@ -282,66 +338,16 @@
       const rows = clamp(Math.round(cols * (H / W) * rowsRatio), minRows, 64);
       if (!Number.isFinite(cols) || !Number.isFinite(rows)) return false;
 
-      // Rasterise the word in DM Sans on a 5x mask grid.
-      const m = document.createElement('canvas');
-      m.width = cols * 5;
-      m.height = rows * 5;
-      const g = m.getContext('2d', { willReadFrequently: true });
-      if (!g) return false;
-      g.clearRect(0, 0, m.width, m.height);
-      g.fillStyle = '#ffffff';
-      g.textAlign = 'left';
-      g.textBaseline = 'alphabetic';
       let letterSpacing = 0;
       if (cs.letterSpacing && cs.letterSpacing !== 'normal') {
         const parsed = parseFloat(cs.letterSpacing);
         if (Number.isFinite(parsed)) letterSpacing = (parsed / fontSizeCss) * 100;
       }
-      try {
-        g.letterSpacing = `${letterSpacing}px`;
-      } catch (error) { /* older canvas engines ignore letter spacing */ }
-      g.font = `${weight} 100px ${family}`;
-
-      const metrics = g.measureText(this.word);
-      const ascent = Math.max(1, metrics.actualBoundingBoxAscent || 75);
-      const descent = Math.max(0, metrics.actualBoundingBoxDescent || 20);
-      const bboxLeft = metrics.actualBoundingBoxLeft || 0;
-      const bboxRight = metrics.actualBoundingBoxRight || metrics.width;
-      const bboxW = Math.max(1, bboxLeft + bboxRight);
-      const bboxH = Math.max(1, ascent + descent);
-
-      let scaleX;
-      let scaleY;
-      let tx;
-      let ty;
-      if (this.box) {
-        // Fit by height, then shrink if a long word would pass the side margins.
-        // Scale X and Y separately so the word keeps its natural shape in CSS pixels.
-        const naturalAspect = bboxW / bboxH;
-        let hFrac = this.boxFill;
-        if (hFrac * (H / W) * naturalAspect > 0.92) {
-          hFrac = (0.92 * W) / (H * naturalAspect);
-        }
-        const wFrac = hFrac * (H / W) * naturalAspect;
-        scaleX = (m.width * wFrac) / bboxW;
-        scaleY = (m.height * hFrac) / bboxH;
-        tx = (m.width - bboxW * scaleX) / 2 + bboxLeft * scaleX;
-        ty = (m.height - bboxH * scaleY) / 2 + ascent * scaleY;
-      } else {
-        const cssW = (bboxW / 100) * fontSizeCss;
-        const cssH = (bboxH / 100) * fontSizeCss;
-        const widthFrac = clamp(cssW / W, 0.7, 0.985);
-        const heightFrac = clamp(cssH / H, 0.42, 0.96);
-        scaleX = (m.width * widthFrac) / bboxW;
-        scaleY = (m.height * heightFrac) / bboxH;
-        tx = (m.width - bboxW * scaleX) / 2 + bboxLeft * scaleX;
-        ty = (m.height - bboxH * scaleY) / 2 + ascent * scaleY;
-      }
-
-      g.setTransform(scaleX, 0, 0, scaleY, tx, ty);
-      g.fillText(this.word, 0, 0);
-      g.setTransform(1, 0, 0, 1, 0, 0);
-      const data = g.getImageData(0, 0, m.width, m.height).data;
+      const mask = rasteriseWordMask(this.word, {
+        cols, rows, W, H, fontSizeCss, family, weight, letterSpacing, box: this.box, boxFill: this.boxFill
+      });
+      if (!mask) return false;
+      const { data, maskWidth } = mask;
 
       // Collect filled cells, left to right, with stable per-cell seeds.
       let seed = 20109;
@@ -357,7 +363,7 @@
           let alphaSum = 0;
           for (let j = 0; j < 5; j += 1) {
             for (let i = 0; i < 5; i += 1) {
-              alphaSum += data[4 * ((5 * y + j) * m.width + 5 * x + i) + 3];
+              alphaSum += data[4 * ((5 * y + j) * maskWidth + 5 * x + i) + 3];
             }
           }
           const fill = alphaSum / 6375;
@@ -400,25 +406,7 @@
       this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       // Build the glyph atlas: every character at every palette level.
-      const swCss = cellW * 1.8;
-      const shCss = cellH * 1.56;
-      const swDev = Math.max(2, Math.ceil(swCss * dpr));
-      const shDev = Math.max(2, Math.ceil(shCss * dpr));
-      const atlas = document.createElement('canvas');
-      atlas.width = swDev * ALPHABET.length;
-      atlas.height = shDev * PALETTE.length;
-      const brush = atlas.getContext('2d');
-      if (brush) {
-        brush.textAlign = 'center';
-        brush.textBaseline = 'middle';
-        brush.font = `700 ${Math.max(4, Math.round(cellH * 1.22 * dpr))}px ${GLYPH_STACK}`;
-        for (let p = 0; p < PALETTE.length; p += 1) {
-          brush.fillStyle = PALETTE[p];
-          for (let a = 0; a < ALPHABET.length; a += 1) {
-            brush.fillText(ALPHABET[a], (a + 0.5) * swDev, (p + 0.52) * shDev, swDev * 0.94);
-          }
-        }
-      }
+      const { atlas, swCss, shCss, swDev, shDev } = buildGlyphAtlas(cellW, cellH, dpr);
 
       this.cols = cols;
       this.rows = rows;
@@ -503,6 +491,358 @@
     }
   }
 
+  /* ---------- Hero ASCII word sequence ----------
+     The word is set in DM Sans on a hidden mask, sampled into a character
+     grid, then cut into one glyph sprite per letter. Letters blur in one
+     by one, hold, and fade away one by one over 0.3s each. */
+
+  class AsciiFadeWord {
+    constructor(root, options = {}) {
+      this.root = root;
+      this.canvas = $('canvas', root);
+      this.ctx = this.canvas && typeof this.canvas.getContext === 'function' ? this.canvas.getContext('2d') : null;
+      this.textEl = $('.ascii-word__fallback', root);
+      this.words = Array.isArray(options.words) && options.words.length ? options.words : ['flow.'];
+      this.boxFill = options.boxFill || 0.72;
+      this.inStagger = options.inStagger === undefined ? 0.06 : options.inStagger;
+      this.inDuration = options.inDuration === undefined ? 0.5 : options.inDuration;
+      this.hold = options.hold === undefined ? 1.25 : options.hold;
+      this.outStagger = options.outStagger === undefined ? 0.04 : options.outStagger;
+      this.outDuration = options.outDuration === undefined ? 0.3 : options.outDuration;
+      this.gap = options.gap === undefined ? 0.32 : options.gap;
+      this.blurMax = options.blurMax === undefined ? 7 : options.blurMax;
+      this.reduced = Boolean(options.reduced);
+
+      this.wordIndex = 0;
+      this.wordElapsed = 0;
+      this.lastNow = 0;
+      this.playing = false;
+      this.raf = 0;
+      this.ready = false;
+      this.wordsData = [];
+      this.W = 0;
+      this.H = 0;
+      this.cellW = 0;
+      this.cellH = 0;
+
+      if (!this.canvas || !this.ctx || !this.textEl) return;
+      this.textEl.textContent = this.words[0];
+      this.boot();
+    }
+
+    boot() {
+      const start = () => {
+        if (this.reduced) {
+          const paint = () => {
+            if (this.refresh()) {
+              this.root.classList.add('is-ascii');
+              this.draw(true);
+            }
+          };
+          paint();
+          window.addEventListener('resize', debounce(paint, 160));
+          return;
+        }
+
+        this.observe();
+        window.addEventListener('resize', debounce(() => {
+          if (this.refresh() && this.playing) this.drawWord(this.wordElapsed, false);
+        }, 160));
+      };
+
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(start).catch(start);
+      } else {
+        start();
+      }
+    }
+
+    observe() {
+      if (!('IntersectionObserver' in window)) {
+        this.start();
+        return;
+      }
+      this.io = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            this.start();
+          } else {
+            this.pause();
+          }
+        });
+      }, { threshold: 0.01 });
+      this.io.observe(this.root);
+    }
+
+    start() {
+      if (this.reduced) return;
+      if (!this.ready && !this.refresh()) return;
+      this.root.classList.add('is-ascii');
+      if (!this.playing) {
+        this.playing = true;
+        this.lastNow = 0;
+        cancelAnimationFrame(this.raf);
+        this.raf = requestAnimationFrame((now) => this.loop(now));
+      }
+    }
+
+    pause() {
+      if (!this.playing) return;
+      this.playing = false;
+      cancelAnimationFrame(this.raf);
+    }
+
+    wordDuration(letterCount) {
+      const enter = Math.max(0, letterCount - 1) * this.inStagger + this.inDuration;
+      const leave = Math.max(0, letterCount - 1) * this.outStagger + this.outDuration;
+      return enter + this.hold + leave + this.gap;
+    }
+
+    loop(now) {
+      if (!this.playing) return;
+      this.raf = requestAnimationFrame((next) => this.loop(next));
+      if (this.lastNow && now - this.lastNow < 31) return;
+      const dt = this.lastNow ? Math.min(0.06, (now - this.lastNow) / 1000) : 0.016;
+      this.lastNow = now;
+
+      const data = this.wordsData[this.wordIndex];
+      if (!data) return;
+      this.wordElapsed += dt;
+      const duration = this.wordDuration(data.letters.length);
+      if (this.wordElapsed >= duration) {
+        this.wordElapsed -= duration;
+        this.wordIndex = (this.wordIndex + 1) % this.wordsData.length;
+        if (this.textEl) this.textEl.textContent = this.words[this.wordIndex];
+      }
+      this.drawWord(this.wordElapsed, false);
+    }
+
+    refresh() {
+      if (!this.canvas || !this.ctx || !this.textEl) return false;
+      const rect = this.root.getBoundingClientRect();
+      const W = rect.width;
+      const H = rect.height;
+      if (!(W > 2 && H > 2)) {
+        this.ready = false;
+        return false;
+      }
+
+      const cs = window.getComputedStyle(this.textEl);
+      const fontSizeCss = parseFloat(cs.fontSize) || 64;
+      const family = cs.fontFamily || 'sans-serif';
+      const weight = cs.fontWeight || '500';
+      let letterSpacing = 0;
+      if (cs.letterSpacing && cs.letterSpacing !== 'normal') {
+        const parsed = parseFloat(cs.letterSpacing);
+        if (Number.isFinite(parsed)) letterSpacing = (parsed / fontSizeCss) * 100;
+      }
+
+      const compact = W < 480;
+      const divisor = compact ? 4.6 : 5.6;
+      const cols = Math.round(clamp(W / divisor, 24, 132));
+      const rows = clamp(Math.round(cols * (H / W) * 0.74), 8, 64);
+      if (!Number.isFinite(cols) || !Number.isFinite(rows)) return false;
+
+      const cellW = W / cols;
+      const cellH = H / rows;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+
+      this.canvas.width = Math.max(2, Math.round(W * dpr));
+      this.canvas.height = Math.max(2, Math.round(H * dpr));
+      this.canvas.style.left = '0';
+      this.canvas.style.top = '0';
+      this.canvas.style.width = '100%';
+      this.canvas.style.height = '100%';
+      this.ctx = this.canvas.getContext('2d');
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      // Glyph atlas: every character at every palette level.
+      const { atlas, swCss, shCss, swDev, shDev } = buildGlyphAtlas(cellW, cellH, dpr);
+
+      const layout = { W, H, cols, rows, cellW, cellH, dpr, fontSizeCss, family, weight, letterSpacing, atlas, swCss, shCss, swDev, shDev };
+      this.wordsData = this.words.map((word) => this.buildWordData(word, layout));
+      if (!this.wordsData.some((item) => item && item.letters.length)) {
+        this.ready = false;
+        return false;
+      }
+      this.W = W;
+      this.H = H;
+      this.cellW = cellW;
+      this.cellH = cellH;
+      this.ready = true;
+      if (this.textEl) this.textEl.textContent = this.words[this.wordIndex] || this.words[0];
+      return true;
+    }
+
+    buildWordData(word, layout) {
+      const { W, H, cols, rows, cellW, cellH, dpr, fontSizeCss, family, weight, letterSpacing, atlas, swCss, shCss, swDev, shDev } = layout;
+      const mask = rasteriseWordMask(word, {
+        cols, rows, W, H, fontSizeCss, family, weight, letterSpacing, box: true, boxFill: this.boxFill
+      });
+      if (!mask) return { letters: [] };
+      const { data, maskWidth } = mask;
+
+      // Cut the grid into letters at the advance width of each character.
+      const chars = Array.from(word);
+      const cuts = [];
+      let prefix = '';
+      for (let i = 0; i < chars.length; i += 1) {
+        prefix += chars[i];
+        cuts.push(mask.advance(prefix));
+      }
+      const letterCells = chars.map(() => []);
+      let seed = 20109;
+      const rnd = () => {
+        seed = (seed * 16807) % 2147483647;
+        return seed / 2147483647;
+      };
+
+      for (let x = 0; x < cols; x += 1) {
+        const center = (x + 0.5) * 5;
+        let li = chars.length - 1;
+        for (let k = 0; k < cuts.length; k += 1) {
+          if (center <= cuts[k]) {
+            li = k;
+            break;
+          }
+        }
+        if (chars[li] === ' ') continue;
+        for (let y = 0; y < rows; y += 1) {
+          let alphaSum = 0;
+          for (let j = 0; j < 5; j += 1) {
+            for (let i = 0; i < 5; i += 1) {
+              alphaSum += data[4 * ((5 * y + j) * maskWidth + 5 * x + i) + 3];
+            }
+          }
+          const fill = alphaSum / 6375;
+          if (fill < 0.18) continue;
+          letterCells[li].push({
+            x,
+            y,
+            fill: Math.min(1, fill),
+            salt: rnd(),
+            phase: rnd() * TAU
+          });
+        }
+      }
+
+      // One sprite per letter, padded so the blur never clips.
+      const pad = 24;
+      const letters = [];
+      for (let li = 0; li < chars.length; li += 1) {
+        const cells = letterCells[li];
+        if (!cells.length || chars[li] === ' ') continue;
+        let minX = cols;
+        let maxX = -1;
+        let minY = rows;
+        let maxY = -1;
+        cells.forEach((cell) => {
+          if (cell.x < minX) minX = cell.x;
+          if (cell.x > maxX) maxX = cell.x;
+          if (cell.y < minY) minY = cell.y;
+          if (cell.y > maxY) maxY = cell.y;
+        });
+        const sw = (maxX - minX + 1) * cellW + pad * 2;
+        const sh = (maxY - minY + 1) * cellH + pad * 2;
+        const sprite = document.createElement('canvas');
+        sprite.width = Math.max(2, Math.ceil(sw * dpr));
+        sprite.height = Math.max(2, Math.ceil(sh * dpr));
+        const sctx = sprite.getContext('2d');
+        if (!sctx) continue;
+        sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        for (let k = 0; k < cells.length; k += 1) {
+          const c = cells[k];
+          const base = Math.pow(clamp(c.fill, 0, 1), 0.86);
+          let ai = Math.floor(base * (ALPHABET.length - 1) + 0.3);
+          if (ai < 0) ai = 0;
+          else if (ai >= ALPHABET.length) ai = ALPHABET.length - 1;
+          let ci = Math.floor(clamp(base, 0, 1) * (PALETTE.length - 1) + 0.15);
+          if (ci < 0) ci = 0;
+          else if (ci >= PALETTE.length) ci = PALETTE.length - 1;
+          const px = (c.x - minX + 0.5) * cellW + pad;
+          const py = (c.y - minY + 0.5) * cellH + pad;
+          sctx.globalAlpha = 0.84 + 0.16 * Math.min(1, c.fill * 1.2);
+          sctx.drawImage(
+            atlas,
+            ai * swDev, ci * shDev, swDev, shDev,
+            px - swCss / 2, py - shCss / 2, swCss, shCss
+          );
+        }
+        sctx.globalAlpha = 1;
+        letters.push({
+          canvas: sprite,
+          x: minX * cellW - pad,
+          y: minY * cellH - pad,
+          w: sw,
+          h: sh
+        });
+      }
+      return { letters };
+    }
+
+    drawWord(time, staticMode = false) {
+      if (!this.ready || !this.ctx) return;
+      const data = this.wordsData[this.wordIndex];
+      if (!data) return;
+      const ctx = this.ctx;
+      ctx.clearRect(0, 0, this.W, this.H);
+      const letters = data.letters;
+      const count = letters.length;
+      if (!count) return;
+
+      const outBase = Math.max(0, count - 1) * this.inStagger + this.inDuration + this.hold;
+      const blurPx = Math.min(this.blurMax, Math.max(4, this.cellH * 0.95));
+      const hasFilter = 'filter' in ctx;
+
+      for (let i = 0; i < count; i += 1) {
+        const sprite = letters[i];
+        let alpha = 1;
+        let blur = 0;
+        let lift = 0;
+
+        if (!staticMode && !this.reduced) {
+          const inT = clamp((time - i * this.inStagger) / this.inDuration, 0, 1);
+          const inE = 1 - Math.pow(1 - inT, 3);
+          const outT = clamp((time - (outBase + i * this.outStagger)) / this.outDuration, 0, 1);
+          const outE = outT * outT * (3 - 2 * outT);
+          alpha = inE * (1 - outE);
+          if (alpha <= 0.002) continue;
+          blur = (1 - alpha) * blurPx;
+          lift = (1 - inE) * this.cellH * 1.6 - outE * this.cellH * 1.2;
+        }
+
+        if (hasFilter) {
+          ctx.globalAlpha = alpha;
+          ctx.filter = blur > 0.08 ? `blur(${blur.toFixed(2)}px)` : 'none';
+          ctx.drawImage(sprite.canvas, sprite.x, sprite.y + lift, sprite.w, sprite.h);
+        } else if (blur > 0.08) {
+          // Stacked soft copies for engines without canvas filters.
+          const r = blur * 0.8;
+          const copies = [
+            [0, 0, 0.52], [-r, 0, 0.08], [r, 0, 0.08], [0, -r, 0.08], [0, r, 0.08],
+            [-r * 0.7, -r * 0.7, 0.06], [r * 0.7, -r * 0.7, 0.06],
+            [-r * 0.7, r * 0.7, 0.06], [r * 0.7, r * 0.7, 0.06]
+          ];
+          for (let k = 0; k < copies.length; k += 1) {
+            ctx.globalAlpha = Math.min(1, alpha * copies[k][2]);
+            ctx.drawImage(sprite.canvas, sprite.x + copies[k][0], sprite.y + lift + copies[k][1], sprite.w, sprite.h);
+          }
+        } else {
+          ctx.globalAlpha = alpha;
+          ctx.drawImage(sprite.canvas, sprite.x, sprite.y + lift, sprite.w, sprite.h);
+        }
+      }
+
+      ctx.globalAlpha = 1;
+      if (hasFilter) ctx.filter = 'none';
+    }
+
+    draw(staticMode = false) {
+      this.drawWord(staticMode || this.reduced ? 0 : this.wordElapsed, staticMode || this.reduced);
+    }
+  }
+
   /* ---------- Hero ASCII film ---------- */
 
   function initHeroFilm() {
@@ -514,12 +854,12 @@
 
     const RAMP = ' .:-=+*#%@';
     const COLORS = [
-      'rgba(120, 110, 96, 0.30)',
-      'rgba(150, 137, 118, 0.44)',
-      'rgba(184, 167, 143, 0.58)',
-      'rgba(214, 195, 167, 0.72)',
-      'rgba(238, 221, 195, 0.84)',
-      'rgba(255, 248, 236, 0.93)'
+      'rgba(74, 97, 128, 0.30)',
+      'rgba(92, 117, 150, 0.44)',
+      'rgba(113, 139, 173, 0.58)',
+      'rgba(140, 164, 197, 0.72)',
+      'rgba(181, 203, 229, 0.84)',
+      'rgba(226, 238, 252, 0.93)'
     ];
 
     let W = 0;
@@ -681,12 +1021,12 @@
     const readoutEl = $('#bend-readout');
     const RAMP = ' .:-=+*#%@';
     const COLORS = [
-      'rgba(120, 110, 96, 0.34)',
-      'rgba(150, 137, 118, 0.48)',
-      'rgba(184, 167, 143, 0.62)',
-      'rgba(214, 195, 167, 0.76)',
-      'rgba(238, 221, 195, 0.88)',
-      'rgba(255, 248, 236, 0.96)'
+      'rgba(74, 97, 128, 0.34)',
+      'rgba(92, 117, 150, 0.48)',
+      'rgba(113, 139, 173, 0.62)',
+      'rgba(140, 164, 197, 0.76)',
+      'rgba(181, 203, 229, 0.88)',
+      'rgba(226, 238, 252, 0.96)'
     ];
 
     let W = 0;
@@ -777,7 +1117,7 @@
         const hy = fract(Math.sin(i * 7.7 + 2.3) * 24634.6345);
         if (hy < 0.1 || hy > 0.9) continue;
         const tw = reduced ? 0.55 : 0.45 + 0.25 * Math.sin(t * 1.1 + i * 1.9);
-        ctx.fillStyle = `rgba(140, 127, 109, ${tw * 0.45})`;
+        ctx.fillStyle = `rgba(108, 132, 164, ${tw * 0.45})`;
         ctx.fillText(hx > 0.5 ? '.' : ':', (0.06 + hx * 0.88) * W, (0.12 + hy * 0.76) * H);
       }
 
@@ -974,13 +1314,8 @@
 
   const heroRotatorRoot = $('#hero-rotator');
   if (heroRotatorRoot) {
-    new AsciiHeadline(heroRotatorRoot, {
-      box: true,
+    new AsciiFadeWord(heroRotatorRoot, {
       words: ['flow.', 'bend.', 'settle.', 'ease.'],
-      interval: 2800,
-      introDuration: 900,
-      wave: 0.9,
-      boxFill: 0.72,
       reduced
     });
   }
@@ -997,10 +1332,9 @@
   const footerRoot = $('#footer-word');
   if (footerRoot) {
     new AsciiHeadline(footerRoot, {
-      introDuration: 850,
-      wave: 0.55,
-      reduced,
-      settle: { hold: 650, fadeMs: 650 }
+      introDuration: 950,
+      wave: 0.45,
+      reduced
     });
   }
 
